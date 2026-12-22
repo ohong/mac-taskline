@@ -33,5 +33,16 @@ out=$(mktemp -d "$PWD/target/release-mac.XXXXXX")
 ditto -c -k --keepParent "$app" "$out/Taskline.zip"
 ditto -x -k "$out/Taskline.zip" "$out/check"
 check_app "$out/check/Taskline.app"
-(cd "$out" && shasum -a 256 Taskline.zip > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+
+scripts/dmg.sh "$app" "$out/Taskline.dmg"
+mkdir "$out/mount" "$out/installed"
+hdiutil attach -readonly -nobrowse -mountpoint "$out/mount" "$out/Taskline.dmg"
+trap 'hdiutil detach "$out/mount"' EXIT
+[[ $(readlink "$out/mount/Applications") == /Applications ]]
+ditto "$out/mount/Taskline.app" "$out/installed/Taskline.app"
+hdiutil detach "$out/mount"
+trap - EXIT
+check_app "$out/installed/Taskline.app"
+cmp "$app/Contents/MacOS/Taskline" "$out/installed/Taskline.app/Contents/MacOS/Taskline"
+(cd "$out" && shasum -a 256 Taskline.dmg Taskline.zip > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
 printf 'Verified release files in %s\n' "$out"

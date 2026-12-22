@@ -17,6 +17,9 @@ unsafe extern "C" {
     fn set_reading(index: i32, str: *const c_char);
     fn load_prefs() -> *mut c_char;
     fn store_prefs(prefs: *const c_char);
+    pub fn display_options() -> i32;
+    pub fn configure_window(system: i32, dark: i32, glass: i32, sidebar: f64);
+    fn symbol_png(name: *const c_char, tint: i32, len: *mut usize) -> *mut u8;
     fn icon_png(pid: i32, len: *mut usize) -> *mut u8;
     fn agents() -> *mut c_char;
     fn login_items(target: *const c_char, enable: i32) -> *mut c_char;
@@ -50,9 +53,16 @@ pub fn reading(i: usize, s: String) {
     unsafe { set_reading(i as i32, CString::new(s).unwrap().as_ptr()) }
 }
 pub fn icon(pid: i32) -> Option<Arc<Image>> {
+    png(|len| unsafe { icon_png(pid, len) })
+}
+pub fn symbol(name: &str, tint: u32) -> Option<Arc<Image>> {
+    let name = CString::new(name).unwrap();
+    png(|len| unsafe { symbol_png(name.as_ptr(), tint as i32, len) })
+}
+fn png(render: impl FnOnce(&mut usize) -> *mut u8) -> Option<Arc<Image>> {
     unsafe {
         let mut n = 0;
-        let p = icon_png(pid, &mut n);
+        let p = render(&mut n);
         if p.is_null() {
             return None;
         }

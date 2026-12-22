@@ -1,16 +1,136 @@
 use super::*;
-const INK: u32 = 0x202927;
-const MUTED: u32 = 0x63716e;
-const GREEN: u32 = 0x087760;
-const BORDER: u32 = 0xe2e8e6;
-const WHITE: u32 = 0xffffff;
-const TINT: u32 = 0xe0f1ea;
-const SOFT: u32 = 0xf3f6f5;
-const RED: u32 = 0xc53d35;
-const COLORS: [u32; 7] = [
-    GREEN, 0x149573, 0x487ad7, 0x9360c1, 0xc77a22, 0x138ba7, 0x609c25,
-];
 use std::time::Instant;
+
+const SIDEBAR: f32 = 220.;
+const SYMBOLS: [&str; 10] = [
+    "list.bullet",
+    "cpu",
+    "memorychip",
+    "display",
+    "internaldrive",
+    "network",
+    "battery.75",
+    "play.fill",
+    "gearshape.2",
+    "gearshape",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Theme {
+    appearance: Appearance,
+    dark: bool,
+    glass: bool,
+    ink: u32,
+    muted: u32,
+    accent: u32,
+    on_accent: u32,
+    border: u32,
+    surface: u32,
+    sidebar: u32,
+    selection: u32,
+    soft: u32,
+    hover: u32,
+    stripe: u32,
+    red: u32,
+    metrics: [u32; 7],
+}
+impl Theme {
+    const LIGHT: Self = Self {
+        appearance: Appearance::Light,
+        dark: false,
+        glass: false,
+        ink: 0x1c1c1e,
+        muted: 0x626269,
+        accent: 0x0064d5,
+        on_accent: 0xffffff,
+        border: 0xdcdce0,
+        surface: 0xffffff,
+        sidebar: 0xf2f2f5,
+        selection: 0xdcecff,
+        soft: 0xededf0,
+        hover: 0xe4e4e9,
+        stripe: 0xf7f7f9,
+        red: 0xc52d27,
+        metrics: [
+            0x0064d5, 0x007fa1, 0x23874c, 0x9650c8, 0xb25b06, 0x0064d5, 0x38811a,
+        ],
+    };
+    const DARK: Self = Self {
+        appearance: Appearance::Dark,
+        dark: true,
+        glass: false,
+        ink: 0xf5f5f7,
+        muted: 0xb0b0b8,
+        accent: 0x70b6ff,
+        on_accent: 0x081626,
+        border: 0x424246,
+        surface: 0x1d1d1f,
+        sidebar: 0x29292c,
+        selection: 0x193e65,
+        soft: 0x343437,
+        hover: 0x404045,
+        stripe: 0x252527,
+        red: 0xff746b,
+        metrics: [
+            0x70b6ff, 0x52ccf1, 0x4ed777, 0xcd91ff, 0xffad55, 0x70b6ff, 0xb2db5a,
+        ],
+    };
+    const OMARCHY: Self = Self {
+        appearance: Appearance::Omarchy,
+        dark: true,
+        glass: false,
+        ink: 0xf7e0c7,
+        muted: 0xbfa997,
+        accent: 0xff8069,
+        on_accent: 0x191718,
+        border: 0x403737,
+        surface: 0x221e1f,
+        sidebar: 0x191718,
+        selection: 0x3b2523,
+        soft: 0x2e2929,
+        hover: 0x393131,
+        stripe: 0x221e1f,
+        red: 0xff8069,
+        metrics: [
+            0xff8069, 0x79aaff, 0x65c798, 0xbb90e8, 0xff9f59, 0x51cedb, 0xc4dd82,
+        ],
+    };
+    fn classic(self) -> bool {
+        self.appearance == Appearance::Omarchy
+    }
+    fn radius(self, r: f32) -> Pixels {
+        px(if self.classic() { 0. } else { r })
+    }
+    pub(super) fn resolve(appearance: Appearance) -> Self {
+        const DARK_MODE: i32 = 1;
+        const INCREASE_CONTRAST: i32 = 2;
+        const GLASS_AVAILABLE: i32 = 4;
+        let flags = unsafe { mac::display_options() };
+        let mut t = match appearance {
+            Appearance::Omarchy => Self::OMARCHY,
+            Appearance::Dark => Self::DARK,
+            Appearance::System if flags & DARK_MODE != 0 => Self::DARK,
+            _ => Self::LIGHT,
+        };
+        t.appearance = appearance;
+        t.glass = !t.classic() && flags & GLASS_AVAILABLE != 0;
+        if flags & INCREASE_CONTRAST != 0 {
+            t.border = t.muted;
+            t.muted = t.ink;
+        }
+        t
+    }
+    pub(super) fn apply(self) {
+        unsafe {
+            mac::configure_window(
+                (self.appearance == Appearance::System) as i32,
+                self.dark as i32,
+                self.glass as i32,
+                SIDEBAR as f64,
+            )
+        }
+    }
+}
 type Cx<'a> = Context<'a, Taskline>;
 fn row() -> Div {
     div().flex().items_center()
@@ -18,10 +138,10 @@ fn row() -> Div {
 fn col() -> Div {
     div().flex().flex_col()
 }
-fn label(s: impl Into<SharedString>) -> Div {
+fn label(t: Theme, s: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.))
-        .text_color(rgb(MUTED))
+        .text_color(rgb(t.muted))
         .child(s.into())
 }
 fn strong(s: impl Into<SharedString>) -> Div {
@@ -31,6 +151,7 @@ fn grow() -> Div {
     div().flex_1()
 }
 fn button(
+    t: Theme,
     cx: &mut Cx,
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
@@ -42,14 +163,65 @@ fn button(
         .flex_shrink_0()
         .h(px(28.))
         .px_3()
-        .rounded(px(7.))
+        .rounded(t.radius(14.))
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
-        .bg(rgb(if active { GREEN } else { SOFT }))
-        .text_color(rgb(if active { WHITE } else { INK }))
+        .bg(rgb(if active && t.classic() {
+            t.selection
+        } else if active {
+            t.accent
+        } else {
+            t.soft
+        }))
+        .text_color(rgb(if active && t.classic() {
+            t.accent
+        } else if active {
+            t.on_accent
+        } else {
+            t.ink
+        }))
         .cursor_pointer()
-        .hover(move |d| d.bg(rgb(if active { 0x055d4b } else { 0xe5ece9 })))
+        .when(!active, |v| v.hover(|d| d.bg(rgb(t.hover))))
+        .active(|d| d.opacity(0.68))
         .child(text.into())
+        .on_click(cx.listener(move |s, _, _, cx| {
+            click(s, cx);
+            cx.notify()
+        }))
+}
+fn toggle(
+    t: Theme,
+    cx: &mut Cx,
+    id: &'static str,
+    on: bool,
+    click: impl Fn(&mut Taskline, &mut Cx) + 'static,
+) -> Stateful<Div> {
+    if t.classic() {
+        return button(t, cx, id, if on { "On" } else { "Off" }, on, click);
+    }
+    row()
+        .id(id)
+        .w(px(36.))
+        .h(px(21.))
+        .rounded_full()
+        .px(px(2.))
+        .cursor_pointer()
+        .bg(rgb(if on {
+            t.accent
+        } else if t.dark {
+            0x636366
+        } else {
+            0xb7b7bd
+        }))
+        .when(on, |v| v.justify_end())
+        .active(|v| v.opacity(0.75))
+        .child(
+            div()
+                .size(px(17.))
+                .rounded_full()
+                .shadow_sm()
+                .bg(rgb(0xffffff)),
+        )
         .on_click(cx.listener(move |s, _, _, cx| {
             click(s, cx);
             cx.notify()
@@ -58,7 +230,7 @@ fn button(
 fn section(s: &'static str) -> Div {
     strong(s).mt_4().mb_2().text_size(px(14.))
 }
-fn chart(samples: Vec<(f32, f32, f32)>, color: u32, big: bool) -> impl IntoElement {
+fn chart(t: Theme, samples: Vec<(f32, f32, f32)>, color: u32, big: bool) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -69,7 +241,7 @@ fn chart(samples: Vec<(f32, f32, f32)>, color: u32, big: bool) -> impl IntoEleme
                 for i in 0..=4 {
                     window.paint_quad(fill(
                         Bounds::new(at(0., i as f32 / 4.), size(px(w), px(1.))),
-                        rgb(BORDER),
+                        rgb(t.border),
                     ));
                 }
             }
@@ -85,10 +257,10 @@ fn chart(samples: Vec<(f32, f32, f32)>, color: u32, big: bool) -> impl IntoEleme
                     continue;
                 }
                 let tint = if second {
-                    if color == COLORS[4] {
-                        0x487ad7
+                    if color == t.metrics[4] {
+                        t.metrics[1]
                     } else {
-                        0xde8542
+                        t.metrics[4]
                     }
                 } else {
                     color
@@ -116,16 +288,39 @@ fn chart(samples: Vec<(f32, f32, f32)>, color: u32, big: bool) -> impl IntoEleme
     .size_full()
 }
 impl Taskline {
+    pub(super) fn update_theme(&mut self) -> bool {
+        let next = Theme::resolve(self.p.appearance);
+        if self.theme == next {
+            return false;
+        }
+        self.theme = next;
+        self.symbols.clear();
+        next.apply();
+        true
+    }
+    fn symbol(&mut self, name: &'static str, color: u32) -> Div {
+        let mut icon = div().size(px(16.)).flex_shrink_0();
+        if let std::collections::hash_map::Entry::Vacant(e) = self.symbols.entry((name, color))
+            && let Some(im) = mac::symbol(name, color)
+        {
+            e.insert(im);
+        }
+        if let Some(im) = self.symbols.get(&(name, color)) {
+            icon = icon.child(img(im.clone()).size_full());
+        }
+        icon
+    }
     fn trace(&self, d: &Device, i: usize, big: bool) -> impl IntoElement {
+        let t = self.theme;
         let span = if big { self.p.span } else { 60 } as f32;
-        let t = self.snap.when.unwrap_or_else(Instant::now);
+        let now = self.snap.when.unwrap_or_else(Instant::now);
         let points: Vec<_> = self
             .history
             .get(&d.key)
             .into_iter()
             .flatten()
             .filter_map(|(at, a, b)| {
-                let x = 1. - t.duration_since(*at).as_secs_f32() / span;
+                let x = 1. - now.duration_since(*at).as_secs_f32() / span;
                 (x >= 0.).then_some((x, *a as f32, *b as f32))
             })
             .collect();
@@ -135,24 +330,29 @@ impl Taskline {
             100.
         };
         chart(
+            t,
             points
                 .into_iter()
                 .map(|(x, a, b)| (x, a / max, b / max))
                 .collect(),
-            COLORS[i],
+            t.metrics[i],
             big,
         )
     }
-    fn nav(&self, cx: &mut Cx) -> Div {
+    fn nav(&mut self, cx: &mut Cx) -> Div {
+        let t = self.theme;
         let mut nav = col()
-            .w(px(212.))
+            .w(px(SIDEBAR))
             .h_full()
             .flex_shrink_0()
-            .bg(rgb(0xf2f6f4))
-            .border_r_1()
-            .border_color(rgb(BORDER))
-            .px_3()
-            .pb_3()
+            .when(!t.glass, |v| {
+                v.bg(rgb(t.sidebar))
+                    .border_r_1()
+                    .border_color(rgb(t.border))
+            })
+            .pl(px(16.))
+            .pr(px(8.))
+            .pb(px(16.))
             .gap_1()
             .child(
                 row()
@@ -160,6 +360,8 @@ impl Taskline {
                     .flex_shrink_0()
                     .justify_end()
                     .pr_2()
+                    .gap_2()
+                    .child(self.symbol("waveform.path.ecg", t.accent))
                     .child(strong("Taskline").text_size(px(15.)))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
             );
@@ -168,126 +370,201 @@ impl Taskline {
             if i == 6 && self.snap.when.is_some() && self.snap.devices[i].is_empty() {
                 continue;
             }
-            if i == 1 || i == 7 {
-                nav = nav.child(div().mx_2().my_1().h(px(1.)).bg(rgb(BORDER)))
-            }
-            if i == 9 {
+            if i == 7 && t.classic() {
                 nav = nav.child(grow())
             }
+            if i == 1 || i == 7 {
+                nav = nav.child(div().mx_2().my_1().h(px(1.)).bg(rgb(t.border)))
+            }
+            if i == 9 && !t.classic() {
+                nav = nav.child(grow())
+            }
+            let color = if i == self.page {
+                t.accent
+            } else if metric {
+                t.metrics[i]
+            } else {
+                t.ink
+            };
             let mut b = row()
                 .id(("nav", i))
-                .px_3()
+                .px_2()
+                .when(t.classic(), |v| {
+                    v.border_l_2().border_color(rgb(if i == self.page {
+                        t.accent
+                    } else {
+                        t.sidebar
+                    }))
+                })
                 .flex_shrink_0()
-                .h(px(if metric { 48. } else { 35. }))
-                .rounded(px(8.))
+                .h(px(if metric {
+                    44.
+                } else if t.classic() && i == 0 {
+                    42.
+                } else {
+                    32.
+                }))
+                .rounded(t.radius(10.))
                 .gap_2()
                 .when(i == self.page, |e| {
-                    e.bg(rgb(0xd9e8e1)).text_color(rgb(0x095b47))
+                    e.bg(rgb(t.selection)).text_color(rgb(t.accent))
                 })
                 .cursor_pointer()
-                .hover(|d| d.bg(rgb(0xe2ebe6)))
+                .when(i != self.page, |v| v.hover(|d| d.bg(rgb(t.hover))))
+                .active(|v| v.opacity(0.7))
+                .child(self.symbol(SYMBOLS[i], color))
                 .on_click(cx.listener(move |s, _, _, cx| s.goto(i, cx)));
             if metric {
                 b = b.child(
                     col()
                         .flex_1()
                         .child(strong(name))
-                        .child(label(self.snap.reading(i))),
+                        .child(label(t, self.snap.reading(i))),
                 );
                 if let Some(device) = self.snap.devices[i].first() {
                     b = b.child(
                         div()
-                            .w(px(68.))
+                            .w(px(54.))
                             .h(px(26.))
                             .child(self.trace(device, i, false)),
                     )
                 }
             } else {
                 b = b
-                    .child(div().w(px(19.)).text_size(px(17.)).child(match i {
-                        0 => "☷",
-                        7 => "↗",
-                        8 => "⇄",
-                        _ => "⚙",
-                    }))
-                    .child(strong(name))
+                    .when(t.classic() && i == 0, |v| {
+                        v.child(
+                            col()
+                                .child(strong(name))
+                                .child(label(t, format!("{} processes", self.snap.tasks.len()))),
+                        )
+                    })
+                    .when(!t.classic() || i != 0, |v| v.child(strong(name)))
             }
             nav = nav.child(b)
         }
         nav
     }
-    fn toolbar(&self, cx: &mut Cx) -> Div {
-        let mut bar = row().flex_shrink_0().h(px(62.)).px_5().gap_2().child(
-            row()
-                .flex_1()
-                .h_full()
-                .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
-                .child(strong(PAGES[self.page]).text_size(px(21.))),
-        );
-        if matches!(self.page, 0 | 7 | 8) {
-            bar = bar.child(
-                row()
-                    .id("search")
-                    .h(px(29.))
-                    .w(px(216.))
-                    .px_2()
-                    .rounded(px(7.))
-                    .gap_2()
-                    .border_1()
-                    .border_color(rgb(if self.searching { GREEN } else { BORDER }))
-                    .cursor(CursorStyle::IBeam)
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.searching = true;
-                        cx.notify()
+    fn search(&mut self, cx: &mut Cx, wide: bool) -> Stateful<Div> {
+        let t = self.theme;
+        row()
+            .id("search")
+            .h(px(29.))
+            .map(|e| {
+                if wide {
+                    e.flex_1().min_w_0()
+                } else {
+                    e.w(px(216.))
+                }
+            })
+            .bg(rgb(if wide { t.selection } else { t.stripe }))
+            .px_2()
+            .rounded(t.radius(14.))
+            .gap_2()
+            .border_1()
+            .border_color(rgb(if self.searching || wide {
+                t.accent
+            } else {
+                t.border
+            }))
+            .cursor(CursorStyle::IBeam)
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.searching = true;
+                cx.notify()
+            }))
+            .child(self.symbol("magnifyingglass", t.muted))
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_color(rgb(if self.query.is_empty() {
+                        t.muted
+                    } else {
+                        t.ink
                     }))
-                    .child(label("⌕").text_size(px(18.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .text_color(rgb(if self.query.is_empty() { MUTED } else { INK }))
-                            .child(if self.query.is_empty() {
-                                if self.searching {
-                                    "│".into()
-                                } else {
-                                    "Search   ⌘F".into()
-                                }
-                            } else {
-                                self.query.clone()
-                            }),
-                    )
-                    .when(!self.query.is_empty(), |d| {
-                        d.child(button(cx, "clear", "×", false, |s, cx| {
-                            cx.stop_propagation();
-                            s.query.clear();
-                            s.searching = false;
-                            s.rebuild()
-                        }))
+                    .child(if self.query.is_empty() {
+                        if self.searching {
+                            "│".into()
+                        } else if wide {
+                            "Find an app or window title".into()
+                        } else {
+                            "Search   ⌘F".into()
+                        }
+                    } else {
+                        self.query.clone()
                     }),
+            )
+            .when(!self.query.is_empty(), |d| {
+                d.child(button(t, cx, "clear", "×", false, |s, cx| {
+                    cx.stop_propagation();
+                    s.query.clear();
+                    s.searching = false;
+                    s.rebuild()
+                }))
+            })
+    }
+    fn toolbar(&mut self, cx: &mut Cx) -> Div {
+        let t = self.theme;
+        let mut bar = row()
+            .flex_shrink_0()
+            .h(px(60.))
+            .when(t.classic(), |e| {
+                e.bg(rgb(t.sidebar))
+                    .border_b_1()
+                    .border_color(rgb(t.border))
+            })
+            .px_5()
+            .gap_2()
+            .child(
+                row()
+                    .flex_1()
+                    .h_full()
+                    .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
+                    .child(strong(PAGES[self.page]).text_size(px(if t.classic() {
+                        16.
+                    } else {
+                        21.
+                    }))),
             );
+        if t.classic()
+            && let Some((_, up)) = self.snap.devices[1]
+                .first()
+                .and_then(|d| d.details.iter().find(|(k, _)| k == "Uptime"))
+        {
+            bar = bar.child(label(t, format!("Up {up}")));
+        }
+        if matches!(self.page, 7 | 8) || (self.page == 0 && !t.classic()) {
+            bar = bar.child(self.search(cx, false));
         }
         if self.page <= 6 {
             bar = bar.child(button(
+                t,
                 cx,
                 "pause",
-                if self.paused { "Resume" } else { "Pause" },
+                if self.paused {
+                    "Resume"
+                } else if t.classic() {
+                    "Ⅱ Pause"
+                } else {
+                    "Pause"
+                },
                 self.paused,
                 |s, cx| s.pause(cx),
             ))
         }
         if matches!(self.page, 7 | 8) {
-            bar = bar.child(button(cx, "refresh", "Refresh", false, |s, cx| {
+            bar = bar.child(button(t, cx, "refresh", "Refresh", false, |s, cx| {
                 s.load(None, cx)
             }))
         }
         if self.page == 9 {
-            bar = bar.child(button(cx, "reset", "Reset settings", false, |s, _| {
+            bar = bar.child(button(t, cx, "reset", "Reset settings", false, |s, _| {
                 s.confirm = Some(Confirm::Reset)
             }))
         }
         bar
     }
     fn table_header(&self, i: usize, cx: &mut Cx) -> Stateful<Div> {
+        let t = self.theme;
         let width = self.p.widths[i] as f32;
         let arrow = if self.p.sort != i {
             ""
@@ -304,9 +581,9 @@ impl Taskline {
             .pl_2()
             .text_size(px(12.))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(rgb(if self.p.sort == i { GREEN } else { MUTED }))
+            .text_color(rgb(if self.p.sort == i { t.accent } else { t.muted }))
             .cursor_pointer()
-            .hover(|e| e.bg(rgb(0xe5eeea)))
+            .hover(|e| e.bg(rgb(t.hover)))
             .on_mouse_down(MouseButton::Right, cx.listener(|s, _, _, cx| s.goto(9, cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -331,6 +608,7 @@ impl Taskline {
                 div()
                     .flex_1()
                     .truncate()
+                    .when(t.classic() && i != NAME, |v| v.text_right())
                     .child(format!("{}{arrow}", FIELDS[i])),
             )
             .child(
@@ -339,7 +617,7 @@ impl Taskline {
                     .w(px(8.))
                     .h(px(17.))
                     .border_r_1()
-                    .border_color(rgb(0xd4deda))
+                    .border_color(rgb(t.border))
                     .cursor(CursorStyle::ResizeLeftRight)
                     .on_mouse_down(
                         MouseButton::Left,
@@ -380,6 +658,7 @@ impl Taskline {
         cx.notify();
     }
     fn task_row(&mut self, ix: usize, cx: &mut Cx) -> Stateful<Div> {
+        let t = self.theme;
         let a = &self.rows[ix];
         let id = a.id;
         let group = a.group > 0;
@@ -393,13 +672,16 @@ impl Taskline {
             .overflow_hidden();
         if !a.child {
             name = name.child(
-                label(if !group {
-                    ""
-                } else if self.expanded.contains(&id) {
-                    "⌄"
-                } else {
-                    "›"
-                })
+                label(
+                    t,
+                    if !group {
+                        ""
+                    } else if self.expanded.contains(&id) {
+                        "⌄"
+                    } else {
+                        "›"
+                    },
+                )
                 .w(px(10.))
                 .text_size(px(16.)),
             )
@@ -417,18 +699,41 @@ impl Taskline {
                 .child(a.name.clone()),
         );
         if group {
-            name = name.child(label(a.group.to_string()))
+            name = name.child(label(t, a.group.to_string()))
         }
         let mut fields = row().overflow_hidden().flex_1();
         let mut inner = row().ml(px(-self.offset)).flex_shrink_0();
         for &i in &self.p.cols {
+            let meter = match (t.classic(), i) {
+                (true, 0) => Some((t.metrics[1], a.values[i] / 100.)),
+                (true, 1) if self.snap.physical_memory > 0 => {
+                    Some((t.metrics[2], a.values[i] / self.snap.physical_memory as f64))
+                }
+                (true, 12) => Some((t.metrics[3], a.values[i] / 100.)),
+                _ => None,
+            };
             inner = inner.child(
                 div()
+                    .relative()
+                    .when(t.classic(), |v| {
+                        v.text_right().when_some(meter, |v, (color, fraction)| {
+                            v.child(
+                                div()
+                                    .absolute()
+                                    .right_0()
+                                    .top_0()
+                                    .h_full()
+                                    .w(relative(fraction.clamp(0., 1.) as f32))
+                                    .bg(rgba((color << 8) | 0x30)),
+                            )
+                        })
+                    })
                     .w(px(self.p.widths[i] as f32))
                     .px_2()
                     .truncate()
-                    .when(i == 0 && a.values[0] >= 5., |d| {
-                        d.text_color(rgb(GREEN)).font_weight(FontWeight::SEMIBOLD)
+                    .when(!t.classic() && i == 0 && a.values[0] >= 5., |d| {
+                        d.text_color(rgb(t.accent))
+                            .font_weight(FontWeight::SEMIBOLD)
                     })
                     .child(a.text(i)),
             )
@@ -436,16 +741,16 @@ impl Taskline {
         fields = fields.child(inner);
         row()
             .id(("task", ix))
-            .h(px(36.))
+            .h(px(self.p.appearance.row_height()))
             .w_full()
             .bg(rgb(if selected {
-                TINT
+                t.selection
             } else if ix % 2 == 1 {
-                0xf8faf9
+                t.stripe
             } else {
-                WHITE
+                t.surface
             }))
-            .when(!selected, |d| d.hover(|d| d.bg(rgb(0xeff4f2))))
+            .when(!selected, |d| d.hover(|d| d.bg(rgb(t.hover))))
             .cursor_pointer()
             .child(name)
             .child(fields)
@@ -469,38 +774,51 @@ impl Taskline {
                 }),
             )
     }
-    fn processes(&self, w: &Window, cx: &mut Cx) -> Div {
-        let viewport = f32::from(w.viewport_size().width) - 212. - self.p.widths[NAME] as f32;
+    fn table_width(&self, w: &Window) -> f32 {
+        let frame = if self.theme.classic() { 2. } else { 0. };
+        (f32::from(w.viewport_size().width) - SIDEBAR - self.p.widths[NAME] as f32 - frame).max(0.)
+    }
+    fn processes(&mut self, w: &Window, cx: &mut Cx) -> Div {
+        let t = self.theme;
+        let viewport = self.table_width(w);
         let total = self.p.cols.iter().map(|i| self.p.widths[*i]).sum::<u32>() as f32;
         let max = (total - viewport).max(0.);
         let filters = row()
-            .px_5()
+            .map(|v| {
+                if t.classic() {
+                    v.px_2().pt_2().child(self.search(cx, true))
+                } else {
+                    v.px_5()
+                }
+            })
             .pb_3()
             .gap_2()
             .flex_shrink_0()
-            .child(button(cx, "apps", "Apps", self.p.apps, |s, _| {
+            .child(button(t, cx, "apps", "Apps", self.p.apps, |s, _| {
                 s.p.apps = !s.p.apps;
                 s.save()
             }))
-            .child(button(cx, "mine", "Mine only", self.p.mine, |s, _| {
+            .child(button(t, cx, "mine", "Mine only", self.p.mine, |s, _| {
                 s.p.mine = !s.p.mine;
                 s.save()
             }))
-            .child(button(cx, "here", "This Space", self.space, |s, _| {
+            .child(button(t, cx, "here", "This Space", self.space, |s, _| {
                 s.space = !s.space;
                 s.rebuild()
             }))
-            .child(grow())
-            .child(label(format!("{} rows", self.rows.len())))
-            .child(button(cx, "columns", "Columns…", false, |s, cx| {
+            .when(!t.classic(), |v| {
+                v.child(grow())
+                    .child(label(t, format!("{} rows", self.rows.len())))
+            })
+            .child(button(t, cx, "columns", "Columns…", false, |s, cx| {
                 s.goto(9, cx)
             }));
         let headers = row()
             .h(px(32.))
             .flex_shrink_0()
-            .bg(rgb(SOFT))
+            .bg(rgb(t.soft))
             .border_y_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(t.border))
             .child(self.table_header(NAME, cx))
             .child(
                 row().h_full().overflow_hidden().flex_1().child(
@@ -528,11 +846,14 @@ impl Taskline {
             .child(headers)
             .when(self.rows.is_empty(), |d| {
                 d.child(
-                    label(if self.snap.when.is_none() {
-                        "Reading processes…"
-                    } else {
-                        "No matching processes"
-                    })
+                    label(
+                        t,
+                        if self.snap.when.is_none() {
+                            "Reading processes…"
+                        } else {
+                            "No matching processes"
+                        },
+                    )
                     .p_5(),
                 )
             })
@@ -557,7 +878,7 @@ impl Taskline {
                     .h(px(14.))
                     .gap_1()
                     .child(
-                        button(cx, "left", "‹", false, |s, _| {
+                        button(t, cx, "left", "‹", false, |s, _| {
                             s.offset = (s.offset - 100.).max(0.)
                         })
                         .h(px(14.)),
@@ -568,15 +889,15 @@ impl Taskline {
                             .flex_1()
                             .h(px(6.))
                             .rounded_full()
-                            .bg(rgb(BORDER))
+                            .bg(rgb(t.border))
                             .cursor_pointer()
                             .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
                                 let x = f32::from(e.position().x)
-                                    - 212.
+                                    - SIDEBAR
                                     - s.p.widths[NAME] as f32
                                     - 36.;
-                                s.offset =
-                                    (x / (viewport - 72.) * total - viewport / 2.).clamp(0., max);
+                                s.offset = (x / (viewport - 72.).max(1.) * total - viewport / 2.)
+                                    .clamp(0., max);
                                 cx.notify()
                             }))
                             .child(
@@ -585,11 +906,11 @@ impl Taskline {
                                     .w(relative(viewport / total))
                                     .h_full()
                                     .rounded_full()
-                                    .bg(rgb(MUTED)),
+                                    .bg(rgb(t.muted)),
                             ),
                     )
                     .child(
-                        button(cx, "right", "›", false, move |s, _| {
+                        button(t, cx, "right", "›", false, move |s, _| {
                             s.offset = (s.offset + 100.).min(max)
                         })
                         .h(px(14.)),
@@ -602,7 +923,7 @@ impl Taskline {
             .px_4()
             .gap_2()
             .border_t_1()
-            .border_color(rgb(BORDER));
+            .border_color(rgb(t.border));
         if let Some(a) = self.current() {
             let info = if a.group > 0 {
                 format!("{} processes", a.group)
@@ -621,43 +942,45 @@ impl Taskline {
                         .flex_1()
                         .overflow_hidden()
                         .child(strong(a.name.clone()).truncate())
-                        .child(label(info).truncate()),
+                        .child(label(t, info).truncate()),
                 )
-                .child(button(cx, "switch", "Show app", false, |s, cx| {
+                .child(button(t, cx, "switch", "Show app", false, |s, cx| {
                     s.choose(4, cx)
                 }))
-                .child(button(cx, "copy", "Copy PID", false, |s, cx| {
+                .child(button(t, cx, "copy", "Copy PID", false, |s, cx| {
                     s.choose(1, cx)
                 }));
             if a.editable() {
                 foot = foot
-                    .child(button(cx, "end", "End task", false, |s, cx| {
+                    .child(button(t, cx, "end", "End task", false, |s, cx| {
                         s.choose(2, cx)
                     }))
                     .child(
-                        button(cx, "force", "Force quit", false, |s, cx| s.choose(3, cx))
-                            .text_color(rgb(RED)),
+                        button(t, cx, "force", "Force quit", false, |s, cx| s.choose(3, cx))
+                            .text_color(rgb(t.red)),
                     )
             }
         } else {
             foot = foot
-                .child(label(format!("{} processes", self.snap.tasks.len())))
+                .child(label(t, format!("{} processes", self.snap.tasks.len())))
                 .child(grow())
-                .child(label("Type to search   ·   Right-click for actions"))
+                .child(label(t, "Type to search   ·   Right-click for actions"))
         }
         panel.child(foot)
     }
     fn performance(&self, cx: &mut Cx) -> Div {
+        let t = self.theme;
         let i = self.page;
         let devices = &self.snap.devices[i];
         let mut view = col().px_5().pb_5().gap_3();
         let Some(d) = devices.get(self.device).or_else(|| devices.first()) else {
-            return view.child(label("No readings available."));
+            return view.child(label(t, "No readings available."));
         };
         let mut choices = row().gap_1().flex_wrap();
         if devices.len() > 1 {
             for (j, device) in devices.iter().enumerate() {
                 choices = choices.child(button(
+                    t,
                     cx,
                     ("device", j),
                     device.name.clone(),
@@ -672,6 +995,7 @@ impl Taskline {
         if i == 4 {
             if devices.len() == 1 {
                 choices = choices.child(button(
+                    t,
                     cx,
                     "drive",
                     "Physical drive",
@@ -680,6 +1004,7 @@ impl Taskline {
                 ))
             }
             choices = choices.child(button(
+                t,
                 cx,
                 "volumes",
                 "Mounted filesystems",
@@ -696,10 +1021,10 @@ impl Taskline {
                     row()
                         .py_3()
                         .border_b_1()
-                        .border_color(rgb(BORDER))
+                        .border_color(rgb(t.border))
                         .child(strong(name.clone()))
                         .child(grow())
-                        .child(label(value.clone())),
+                        .child(label(t, value.clone())),
                 )
             }
             return view;
@@ -710,6 +1035,7 @@ impl Taskline {
             .child(grow());
         for (sec, name) in [(30usize, "30s"), (60, "1m"), (300, "5m"), (900, "15m")] {
             header = header.child(button(
+                t,
                 cx,
                 ("span", sec),
                 name,
@@ -724,7 +1050,7 @@ impl Taskline {
             .gap_3()
             .text_size(px(30.))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(rgb(COLORS[i]));
+            .text_color(rgb(t.metrics[i]));
         if matches!(i, 4 | 5) {
             let names = if i == 4 {
                 ["Read", "Write"]
@@ -732,12 +1058,12 @@ impl Taskline {
                 ["Down", "Up"]
             };
             figure = figure
-                .child(label(names[0]))
+                .child(label(t, names[0]))
                 .child(rate(d.primary))
-                .child(label(names[1]))
+                .child(label(t, names[1]))
                 .child(
                     div()
-                        .text_color(rgb(if i == 4 { 0x487ad7 } else { 0xde8542 }))
+                        .text_color(rgb(if i == 4 { t.metrics[1] } else { t.metrics[4] }))
                         .child(rate(d.secondary)),
                 );
         } else {
@@ -750,8 +1076,8 @@ impl Taskline {
             .child(
                 row()
                     .justify_between()
-                    .child(label(format!("{} ago", duration(self.p.span as i64))))
-                    .child(label(if self.paused { "Paused" } else { "Now" })),
+                    .child(label(t, format!("{} ago", duration(self.p.span as i64))))
+                    .child(label(t, if self.paused { "Paused" } else { "Now" })),
             );
         for pair in d.details.chunks(2) {
             let mut line = row().gap_5();
@@ -761,8 +1087,8 @@ impl Taskline {
                         .flex_1()
                         .py_2()
                         .border_b_1()
-                        .border_color(rgb(BORDER))
-                        .child(label(name.clone()))
+                        .border_color(rgb(t.border))
+                        .child(label(t, name.clone()))
                         .child(grow())
                         .child(strong(value.clone())),
                 )
@@ -781,16 +1107,16 @@ impl Taskline {
                             .child(
                                 row()
                                     .justify_between()
-                                    .child(label(format!("CPU {}", 4 * j + k + 1)))
+                                    .child(label(t, format!("CPU {}", 4 * j + k + 1)))
                                     .child(percent(v)),
                             )
                             .child(
-                                div().h(px(5.)).rounded_full().bg(rgb(BORDER)).child(
+                                div().h(px(5.)).rounded_full().bg(rgb(t.border)).child(
                                     div()
                                         .rounded_full()
                                         .h_full()
                                         .w(relative(v.max(0.) as f32 / 100.))
-                                        .bg(rgb(COLORS[i])),
+                                        .bg(rgb(t.metrics[i])),
                                 ),
                             ),
                     )
@@ -800,10 +1126,104 @@ impl Taskline {
         }
         view
     }
+    fn appearance_picker(&self, cx: &mut Cx) -> Div {
+        let t = self.theme;
+        let mut choices = row().gap_3().mb_2();
+        for choice in Appearance::ALL {
+            let selected = self.p.appearance == choice;
+            let (left, right) = match choice {
+                Appearance::System => (Theme::LIGHT, Theme::DARK),
+                Appearance::Light => (Theme::LIGHT, Theme::LIGHT),
+                Appearance::Dark => (Theme::DARK, Theme::DARK),
+                Appearance::Omarchy => (Theme::OMARCHY, Theme::OMARCHY),
+            };
+            let mut list = col().flex_1().gap_1().pr_2();
+            for width in [0.75, 0.96, 0.62, 0.85] {
+                list = list.child(
+                    div()
+                        .h(px(4.))
+                        .rounded(left.radius(2.))
+                        .w(relative(width))
+                        .bg(rgb(right.border)),
+                );
+            }
+            let preview = row()
+                .h(px(64.))
+                .w_full()
+                .gap_2()
+                .rounded(left.radius(11.))
+                .overflow_hidden()
+                .border_2()
+                .border_color(rgb(if selected { t.accent } else { t.border }))
+                .bg(rgb(right.surface))
+                .child(
+                    col()
+                        .w(relative(0.33))
+                        .h_full()
+                        .p_1()
+                        .gap_1()
+                        .bg(rgb(left.sidebar))
+                        .child(
+                            row().gap_1().p_1().children(
+                                [0xff6159, 0xffbc30, 0x28c840]
+                                    .map(|c| div().size(px(4.)).rounded_full().bg(rgb(c))),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .h(px(9.))
+                                .rounded(left.radius(4.))
+                                .bg(rgb(left.accent)),
+                        ),
+                )
+                .child(list);
+            choices = choices.child(
+                col()
+                    .id(choice.name())
+                    .flex_1()
+                    .gap_1()
+                    .items_center()
+                    .cursor_pointer()
+                    .hover(|v| v.opacity(0.88))
+                    .active(|v| v.opacity(0.68))
+                    .child(preview)
+                    .child(
+                        row()
+                            .gap_1()
+                            .when(selected, |v| {
+                                v.child("✓")
+                                    .text_color(rgb(t.accent))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .child(choice.name()),
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.p.appearance = choice;
+                        s.save();
+                        cx.notify();
+                    })),
+            );
+        }
+        col()
+            .gap_2()
+            .pb_3()
+            .mb_2()
+            .border_b_1()
+            .border_color(rgb(t.border))
+            .child(
+                row()
+                    .gap_2()
+                    .child(strong("Appearance"))
+                    .child(label(t, "System follows your Mac.")),
+            )
+            .child(choices)
+    }
     fn settings(&self, cx: &mut Cx) -> Div {
+        let t = self.theme;
         let mut general = row().gap_1().child(strong("Refresh every")).child(grow());
         for interval in [1usize, 2, 5] {
             general = general.child(button(
+                t,
                 cx,
                 ("interval", interval),
                 format!("{interval} s"),
@@ -814,32 +1234,20 @@ impl Taskline {
                 },
             ))
         }
-        let icons = button(
-            cx,
-            "icons",
-            if self.p.icons { "On" } else { "Off" },
-            self.p.icons,
-            |s, _| {
-                s.p.icons = !s.p.icons;
-                s.save();
-            },
-        );
-        let shortcut = button(
-            cx,
-            "shortcut",
-            if self.p.shortcut { "On" } else { "Off" },
-            self.p.shortcut,
-            |s, _| {
-                if unsafe { mac::hotkey((!s.p.shortcut) as i32) } == 0 {
-                    s.p.shortcut = !s.p.shortcut;
-                    s.message.clear();
-                    s.save()
-                } else {
-                    s.message = "Shortcut unavailable. Check other apps.".into()
-                }
-            },
-        );
-        let defaults = button(cx, "defaults", "Reset columns", false, |s, _| {
+        let icons = toggle(t, cx, "icons", self.p.icons, |s, _| {
+            s.p.icons = !s.p.icons;
+            s.save();
+        });
+        let shortcut = toggle(t, cx, "shortcut", self.p.shortcut, |s, _| {
+            if unsafe { mac::hotkey((!s.p.shortcut) as i32) } == 0 {
+                s.p.shortcut = !s.p.shortcut;
+                s.message.clear();
+                s.save()
+            } else {
+                s.message = "Shortcut unavailable. Check other apps.".into()
+            }
+        });
+        let defaults = button(t, cx, "defaults", "Reset columns", false, |s, _| {
             let p = Prefs::default();
             s.p.cols = p.cols;
             s.p.widths = p.widths;
@@ -854,6 +1262,8 @@ impl Taskline {
             .px_5()
             .pb_5()
             .gap_2()
+            .when(t.classic(), |v| v.pt_3())
+            .child(self.appearance_picker(cx))
             .child(general)
             .child(
                 row()
@@ -874,7 +1284,7 @@ impl Taskline {
                     .child(strong("Process columns"))
                     .child(defaults),
             )
-            .child(label(hint));
+            .child(label(t, hint));
         for i in self
             .p
             .cols
@@ -888,6 +1298,7 @@ impl Taskline {
                 .h(px(35.))
                 .child(
                     button(
+                        t,
                         cx,
                         ("show", i),
                         if pos.is_some() { "✓" } else { "＋" },
@@ -912,28 +1323,28 @@ impl Taskline {
                 .child(grow());
             if let Some(j) = pos {
                 field = field
-                    .child(button(cx, ("prev", i), "↑", false, move |s, _| {
+                    .child(button(t, cx, ("prev", i), "↑", false, move |s, _| {
                         if j > 0 {
                             s.p.cols.swap(j, j - 1);
                             s.save()
                         }
                     }))
-                    .child(button(cx, ("next", i), "↓", false, move |s, _| {
+                    .child(button(t, cx, ("next", i), "↓", false, move |s, _| {
                         if j + 1 < s.p.cols.len() {
                             s.p.cols.swap(j, j + 1);
                             s.save()
                         }
                     }))
-                    .child(button(cx, ("narrow", i), "−", false, move |s, _| {
+                    .child(button(t, cx, ("narrow", i), "−", false, move |s, _| {
                         s.p.widths[i] = (s.p.widths[i] - 12).max(64);
                         s.save()
                     }))
                     .child(
-                        label(format!("{} px", self.p.widths[i]))
+                        label(t, format!("{} px", self.p.widths[i]))
                             .w(px(55.))
                             .text_center(),
                     )
-                    .child(button(cx, ("wide", i), "+", false, move |s, _| {
+                    .child(button(t, cx, ("wide", i), "+", false, move |s, _| {
                         s.p.widths[i] = (s.p.widths[i] + 12).min(if i == 6 { 1600 } else { 480 });
                         s.save()
                     }))
@@ -941,14 +1352,17 @@ impl Taskline {
             view = view.child(field)
         }
         view.child(label(
+            t,
             "Taskline for Mac   ·   Based on omarchy-taskline by Foxems   ·   MIT",
         ))
     }
     fn management(&self, cx: &mut Cx) -> Div {
+        let t = self.theme;
         let startup = self.page == 7;
         let mut top = row().gap_2();
         if startup {
             top = top.child(button(
+                t,
                 cx,
                 "login",
                 "Open Login Items ↗",
@@ -960,6 +1374,7 @@ impl Taskline {
         } else {
             for (system, name) in [(false, "User"), (true, "System")] {
                 top = top.child(button(
+                    t,
                     cx,
                     name,
                     name,
@@ -972,6 +1387,7 @@ impl Taskline {
             }
         }
         top = top.child(button(
+            t,
             cx,
             "filter",
             if startup { "Apps only" } else { "Failed only" },
@@ -1010,19 +1426,20 @@ impl Taskline {
                         .flex_1()
                         .overflow_hidden()
                         .child(strong(a.name.clone()).truncate())
-                        .child(label(a.path.clone()).truncate());
-                    let state = label(a.status.clone()).when(a.failed, |d| d.text_color(rgb(RED)));
+                        .child(label(t, a.path.clone()).truncate());
+                    let state =
+                        label(t, a.status.clone()).when(a.failed, |d| d.text_color(rgb(t.red)));
                     let mut line = row()
                         .w_full()
                         .h(px(55.))
                         .gap_3()
                         .border_b_1()
-                        .border_color(rgb(BORDER))
+                        .border_color(rgb(t.border))
                         .child(title)
                         .child(state);
                     for action in a.actions(startup) {
                         let item = a.clone();
-                        line = line.child(button(cx, (action, i), action, false, move |s, _| {
+                        line = line.child(button(t, cx, (action, i), action, false, move |s, _| {
                             s.confirm = Some(Confirm::Change(item.clone(), action))
                         }))
                     }
@@ -1036,13 +1453,16 @@ impl Taskline {
             .px_5()
             .gap_3()
             .child(top)
-            .child(label(note))
+            .child(label(t, note))
             .when(count == 0, |v| {
-                v.child(label(if self.loading {
-                    "Reading launchd…"
-                } else {
-                    "No matching items"
-                }))
+                v.child(label(
+                    t,
+                    if self.loading {
+                        "Reading launchd…"
+                    } else {
+                        "No matching items"
+                    },
+                ))
             })
             .child(
                 uniform_list("services", count, render)
@@ -1052,13 +1472,14 @@ impl Taskline {
             )
     }
     fn overlay(&self, cx: &mut Cx) -> Stateful<Div> {
+        let t = self.theme;
         let mut panel = col()
             .w(px(390.))
             .gap_3()
             .p_5()
-            .rounded_xl()
+            .rounded(t.radius(18.))
             .shadow_lg()
-            .bg(rgb(WHITE));
+            .bg(rgb(t.surface));
         if let Some(confirm) = &self.confirm {
             let (action, body) = match confirm {
                 Confirm::Signal(a, force) => (
@@ -1085,7 +1506,7 @@ impl Taskline {
                 ),
                 Confirm::Reset => (
                     "Reset settings",
-                    "Restore the default columns, sampling interval, filters and shortcut?".into(),
+                    "Restore the default appearance, columns, sampling interval, filters and shortcut?".into(),
                 ),
             };
             panel = panel
@@ -1095,11 +1516,12 @@ impl Taskline {
                     row()
                         .gap_2()
                         .justify_end()
-                        .child(button(cx, "cancel", "Cancel", false, |s, _| {
+                        .child(button(t, cx, "cancel", "Cancel", false, |s, _| {
                             s.confirm = None
                         }))
                         .child(
-                            button(cx, "confirm", action, true, |s, cx| s.confirm(cx)).bg(rgb(RED)),
+                            button(t, cx, "confirm", action, true, |s, cx| s.confirm(cx))
+                                .bg(rgb(t.red)),
                         ),
                 );
         } else if let Some(a) = self.current() {
@@ -1119,6 +1541,7 @@ impl Taskline {
                     _ => "Show app",
                 };
                 panel = panel.child(button(
+                    t,
                     cx,
                     ("action", i),
                     name,
@@ -1151,22 +1574,28 @@ impl Taskline {
 }
 impl Render for Taskline {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        let t = self.theme;
         let max = (self.p.cols.iter().map(|i| self.p.widths[*i]).sum::<u32>() as f32
-            + 212.
-            + self.p.widths[NAME] as f32
-            - f32::from(w.viewport_size().width))
+            - self.table_width(w))
         .max(0.);
         self.offset = self.offset.min(max);
-        let mut content = col().h_full().flex_1().min_w_0().child(self.toolbar(cx));
+        let mut content = col()
+            .bg(rgb(t.surface))
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .child(self.toolbar(cx));
         if !self.message.is_empty() {
             content = content.child(
                 row()
                     .mx_4()
                     .mb_2()
                     .px_2()
-                    .bg(rgb(SOFT))
-                    .child(label(self.message.clone()).flex_1().truncate())
-                    .child(button(cx, "dismiss", "×", false, |s, _| s.message.clear())),
+                    .bg(rgb(t.soft))
+                    .child(label(t, self.message.clone()).flex_1().truncate())
+                    .child(button(t, cx, "dismiss", "×", false, |s, _| {
+                        s.message.clear()
+                    })),
             )
         }
         content = match self.page {
@@ -1187,9 +1616,13 @@ impl Render for Taskline {
         row()
             .relative()
             .size_full()
-            .bg(rgb(WHITE))
-            .text_color(rgb(INK))
-            .text_size(px(13.))
+            .when(t.classic(), |v| {
+                v.font_family("Menlo")
+                    .border_1()
+                    .border_color(rgb(t.accent))
+            })
+            .text_color(rgb(t.ink))
+            .text_size(px(if t.classic() { 12. } else { 13. }))
             .line_height(px(18.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))

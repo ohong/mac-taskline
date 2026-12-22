@@ -12,6 +12,12 @@ The universal build targets macOS 13 or later on Apple silicon and Intel. Unzip 
 
 The downloadable build is ad-hoc signed. Apple has not notarized it. Check the SHA-256 digest against the release before opening. If Gatekeeper blocks the app and you trust the build, open **System Settings → Privacy & Security → Open Anyway** after the first launch attempt. You can also [build it locally](#build-from-source).
 
+## Appearance in source builds
+
+Open **Settings** with **⌘,** and choose **System**, **Light**, **Dark** or **Omarchy**. System follows your Mac. The first three use an AppKit Liquid Glass sidebar when built with the macOS 26 SDK or later and run on macOS 26 or later. Older systems, Reduce Transparency and Increase Contrast use a solid sidebar. The process table always stays opaque.
+
+Omarchy uses the original’s dark palette, compact monospace rows and colored usage bars. CPU, memory and GPU bars show the share of the whole machine. Switching themes preserves your columns, filters and sampling interval.
+
 ## Find a task
 
 Type a process name, PID, owner or available window title. Enable **Apps** to group workers under their nearest application, **Mine only** to filter by owner, or **This Space** for apps with an onscreen window. Click a group to expand it. Pause freezes the readings and row order.

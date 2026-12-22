@@ -43,6 +43,8 @@ enum Confirm {
 struct Taskline {
     focus: FocusHandle,
     p: Prefs,
+    theme: ui::Theme,
+    symbols: HashMap<(&'static str, u32), Arc<Image>>,
     page: usize,
     paused: bool,
     quick: bool,
@@ -132,8 +134,12 @@ impl Taskline {
             }
         })
         .detach();
+        let theme = ui::Theme::resolve(p.appearance);
+        theme.apply();
         Self {
             focus,
+            theme,
+            symbols: Default::default(),
             p,
             page: 0,
             paused: false,
@@ -168,6 +174,9 @@ impl Taskline {
     }
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let visible = unsafe { mac::visible() != 0 };
+        if visible && self.update_theme() {
+            cx.notify();
+        }
         if (!visible || self.paused) && !self.quick {
             return;
         }
@@ -316,6 +325,7 @@ impl Taskline {
         .detach();
     }
     fn save(&mut self) {
+        self.update_theme();
         mac::save(self.p.encode());
         if self.page == 0 {
             self.rebuild()
@@ -479,8 +489,9 @@ impl Taskline {
                 self.selected = Some((a.id, a.group > 0));
                 self.searching = false;
                 let handle = self.scroll.0.borrow().base_handle.clone();
-                let top = (-f32::from(handle.offset().y) / 36.) as usize;
-                let count = (f32::from(handle.bounds().size.height) / 36.) as usize;
+                let top = (-f32::from(handle.offset().y) / self.p.appearance.row_height()) as usize;
+                let count = (f32::from(handle.bounds().size.height)
+                    / self.p.appearance.row_height()) as usize;
                 if i < top || i >= top + count {
                     self.scroll.scroll_to_item(i, ScrollStrategy::Center)
                 }
@@ -571,6 +582,7 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(1070.), px(690.)), cx);
         cx.open_window(
             WindowOptions {
+                window_background: WindowBackgroundAppearance::Transparent,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(840.), px(540.))),
                 titlebar: Some(TitlebarOptions {

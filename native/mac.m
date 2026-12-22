@@ -411,10 +411,8 @@ int activate_pid(int pid) {
   return [[NSRunningApplication runningApplicationWithProcessIdentifier:pid]
       activateWithOptions:NSApplicationActivateAllWindows];
 }
-void *icon_png(int pid, size_t *len) {
+static void *render_png(NSImage *icon, int tint, size_t *len) {
   @autoreleasepool {
-    NSImage *icon =
-        [NSRunningApplication runningApplicationWithProcessIdentifier:pid].icon;
     if (!icon)
       return NULL;
     NSBitmapImageRep *rep =
@@ -431,7 +429,19 @@ void *icon_png(int pid, size_t *len) {
     [NSGraphicsContext saveGraphicsState];
     NSGraphicsContext.currentContext =
         [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
-    [icon drawInRect:NSMakeRect(0, 0, 40, 40)];
+    NSSize size = icon.size;
+    CGFloat scale = 40. / MAX(size.width, size.height);
+    NSRect rect = NSMakeRect((40 - size.width * scale) / 2,
+                             (40 - size.height * scale) / 2, size.width * scale,
+                             size.height * scale);
+    [icon drawInRect:rect];
+    if (tint >= 0) {
+      [[NSColor colorWithSRGBRed:((tint >> 16) & 255) / 255.
+                           green:((tint >> 8) & 255) / 255.
+                            blue:(tint & 255) / 255.
+                           alpha:1] setFill];
+      NSRectFillUsingOperation(rect, NSCompositingOperationSourceIn);
+    }
     [NSGraphicsContext restoreGraphicsState];
     NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG
                                     properties:@{}];
@@ -441,6 +451,16 @@ void *icon_png(int pid, size_t *len) {
       memcpy(result, png.bytes, *len);
     return result;
   }
+}
+void *icon_png(int pid, size_t *len) {
+  return render_png(
+      [NSRunningApplication runningApplicationWithProcessIdentifier:pid].icon,
+      -1, len);
+}
+void *symbol_png(const char *name, int tint, size_t *len) {
+  return render_png([NSImage imageWithSystemSymbolName:@(name)
+                              accessibilityDescription:nil],
+                    tint, len);
 }
 char *load_prefs(void) {
   return strdup(
@@ -538,3 +558,58 @@ char *login_items(const char *target, int enable) {
   }
 }
 #pragma clang diagnostic pop
+
+// The GPUI surface is transparent over the sidebar only. AppKit owns its
+// material, including the window's active/inactive appearance and resizing.
+int display_options(void) {
+  NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+  NSString *match =
+      [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[
+        NSAppearanceNameAqua, NSAppearanceNameDarkAqua
+      ]];
+  int flags = [match isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0;
+  if (workspace.accessibilityDisplayShouldIncreaseContrast)
+    flags |= 2;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+  if (@available(macOS 26, *)) {
+    if (!workspace.accessibilityDisplayShouldReduceTransparency && !(flags & 2))
+      flags |= 4;
+  }
+#endif
+  return flags;
+}
+
+void configure_window(int system, int dark, int glass, double sidebar) {
+  // Changing NSAppearance synchronously inside a GPUI update can reenter it.
+  dispatch_async(dispatch_get_main_queue(), ^{
+    for (NSWindow *window in NSApp.windows) {
+      if (!window.canBecomeMainWindow)
+        continue;
+      window.appearance =
+          system ? nil
+                 : [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua
+                                                      : NSAppearanceNameAqua];
+      window.backgroundColor = NSColor.windowBackgroundColor;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+      if (@available(macOS 26, *)) {
+        NSView *root = window.contentView;
+        static NSGlassEffectView *effect;
+        if (!glass || effect.superview != root) {
+          [effect removeFromSuperview];
+          effect = nil;
+        }
+        if (glass && !effect) {
+          effect = [[NSGlassEffectView alloc]
+              initWithFrame:NSMakeRect(8, 8, sidebar - 8,
+                                       NSHeight(root.bounds) - 16)];
+          effect.autoresizingMask = NSViewHeightSizable;
+          effect.cornerRadius = 19;
+          effect.style = NSGlassEffectViewStyleRegular;
+          [root addSubview:effect positioned:NSWindowBelow relativeTo:nil];
+        }
+      }
+#endif
+      break;
+    }
+  });
+}

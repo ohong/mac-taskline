@@ -82,8 +82,32 @@ pub fn now() -> i64 {
         .unwrap_or_default()
         .as_secs() as i64
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+    Omarchy,
+}
+impl Appearance {
+    pub const ALL: [Self; 4] = [Self::System, Self::Light, Self::Dark, Self::Omarchy];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+            Self::Omarchy => "Omarchy",
+        }
+    }
+    pub fn row_height(self) -> f32 {
+        if self == Self::Omarchy { 28. } else { 36. }
+    }
+}
+
 #[derive(Clone)]
 pub struct Prefs {
+    pub appearance: Appearance,
     pub cols: Vec<usize>,
     pub widths: [u32; 16],
     pub sort: usize,
@@ -98,6 +122,7 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
+            appearance: Appearance::System,
             cols: DEFAULT.into(),
             widths: [
                 86, 105, 96, 78, 110, 110, 360, 78, 72, 95, 92, 96, 82, 115, 115, 230,
@@ -122,6 +147,12 @@ impl Prefs {
             };
             let n = v.parse::<usize>().unwrap_or(usize::MAX);
             match k {
+                "appearance" => {
+                    p.appearance = Appearance::ALL
+                        .into_iter()
+                        .find(|a| a.name() == v)
+                        .unwrap_or_default()
+                }
                 "columns" => {
                     p.cols.clear();
                     for i in v.split(',').filter_map(|i| i.parse::<usize>().ok()) {
@@ -164,7 +195,7 @@ impl Prefs {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "columns={cols}\nwidths={widths}\nsort={}\ndesc={}\napps={}\nmine={}\nicons={}\nshortcut={}\ninterval={}\nspan={}",
+            "columns={cols}\nwidths={widths}\nsort={}\ndesc={}\napps={}\nmine={}\nicons={}\nshortcut={}\ninterval={}\nspan={}\nappearance={}",
             self.sort,
             self.desc,
             self.apps,
@@ -172,7 +203,8 @@ impl Prefs {
             self.icons,
             self.shortcut,
             self.interval,
-            self.span
+            self.span,
+            self.appearance.name()
         )
     }
     pub fn network(&self) -> bool {
@@ -375,6 +407,7 @@ impl Device {
 pub struct Snapshot {
     pub devices: [Vec<Device>; 7],
     pub tasks: Vec<Process>,
+    pub physical_memory: u64,
     pub cores: Vec<f64>,
     pub volumes: Vec<(String, String)>,
     pub when: Option<Instant>,
@@ -478,6 +511,7 @@ impl Snapshot {
                         cpu.add("Core clusters", format!("{} + {}", n(14), n(15)))
                     }
                     s.devices[1].push(cpu);
+                    s.physical_memory = n(1).max(0) as u64;
                     let used = (n(1) - n(2) - n(3)).max(0);
                     let mut ram =
                         Device::new("ram", "Physical memory", 100. * used as f64 / n(1) as f64);
@@ -720,6 +754,19 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn appearance_survives_relaunch_and_old_layouts_follow_macos() {
+        for appearance in Appearance::ALL {
+            let prefs = Prefs {
+                appearance,
+                ..Prefs::default()
+            };
+            assert_eq!(Prefs::parse(&prefs.encode()).appearance, appearance);
+        }
+        for legacy in ["apps=true", "appearance=unknown"] {
+            assert_eq!(Prefs::parse(legacy).appearance, Appearance::System);
+        }
+    }
     #[test]
     fn user_settings_round_trip_and_reject_invalid_columns() {
         let p = Prefs::parse(

@@ -23,7 +23,7 @@ else
     cp "target/$1/release/mac-taskline" "$contents/MacOS/Taskline"
 fi
 strip -x "$contents/MacOS/Taskline"
-codesign --force --sign - "$app"
+codesign --force --options runtime --sign - "$app"
 codesign --verify --strict --deep "$app"
 ditto -c -k --keepParent "$app" target/Taskline.zip
 (cd target && shasum -a 256 Taskline.zip > SHA256SUMS)

@@ -79,6 +79,12 @@ cargo test --release --locked -- --test-threads=1
 
 The tests measure live macOS counters and signal only sleep processes they start. The optional `cargo test --release --locked disposable_launch_agent -- --ignored` check requires a GUI login. It creates a temporary job in your LaunchAgents folder, starts, restarts and stops it, then unloads it and removes the test plist.
 
+## Developer ID releases
+
+Run `scripts/archive.sh` to create a universal Xcode archive. Open the printed archive in Xcode Organizer, select **Distribute App**, choose direct distribution outside the Mac App Store and submit for notarization using the intended developer team. After Apple accepts the submission, export the notarized app.
+
+Run `scripts/release.sh /path/to/exported/Taskline.app TEAM_ID` with the publishing team’s ten-character ID. It checks the bundle version, architectures, Developer ID signature, team, stapled ticket and Gatekeeper assessment before and after ZIP extraction. Publish only the verified ZIP and checksum from the directory it prints. The ZIP from `scripts/build.sh` is for local testing.
+
 ## Credits
 
 [Foxems](https://github.com/Foxems) created the original [omarchy-taskline](https://github.com/Foxems/omarchy-taskline/tree/d6d3507d3f042016695c67474de5ef446b70dd57) for Omarchy. Taskline for Mac adapts its workflows to the macOS menu bar, Spaces and launchd. The landing page takes inspiration from [Quiet](https://quiet.md/) and uses an original landscape.

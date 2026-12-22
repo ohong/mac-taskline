@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Taskline — a native task manager for Mac</title>
+<meta name="description" content="Find busy processes, watch your hardware and manage login items from your Mac menu bar. Free, open source and built in Rust with GPUI.">
+<meta name="theme-color" content="#286ca5">
+<link rel="icon" href="icon.png">
+<link rel="canonical" href="https://ohong.github.io/mac-taskline/">
+<meta property="og:title" content="Taskline for Mac">
+<meta property="og:description" content="See what’s running on your Mac. A native, open-source task manager for your menu bar.">
+<meta property="og:image" content="https://ohong.github.io/mac-taskline/social.jpg">
+<meta property="og:url" content="https://ohong.github.io/mac-taskline/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" as="image" href="alpine.png">
+<link rel="stylesheet" href="style.css">
+<script defer src="tour.js"></script>
+</head>
+<body>
+<main>
+<section class="scene">
+<header>
+<a class="brand" href="./"><img src="icon.png" width="49" height="49" alt="">Taskline</a>
+<nav aria-label="Main"><a href="#install">Install</a><a class="git" href="https://github.com/ohong/mac-taskline"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a12 12 0 0 0-3.8 23.38c.6.11.82-.26.82-.58v-2.23c-3.34.73-4.04-1.42-4.04-1.42-.55-1.39-1.34-1.76-1.34-1.76-1.09-.75.08-.73.08-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.66-.31-5.46-1.34-5.46-5.94 0-1.31.47-2.39 1.24-3.23-.12-.31-.54-1.53.12-3.19 0 0 1.01-.32 3.3 1.24a11.51 11.51 0 0 1 6 0c2.29-1.56 3.3-1.24 3.3-1.24.66 1.66.24 2.88.12 3.19.77.84 1.24 1.92 1.24 3.23 0 4.61-2.81 5.63-5.48 5.93.43.37.81 1.1.81 2.22v3.29c0 .32.22.7.83.58A12 12 0 0 0 12 .5Z"/></svg>GitHub</a></nav>
+</header>
+<div class="hero">
+<h1>See what’s running<br>on your Mac.</h1>
+<p>A native task manager, one click from your menu bar.</p>
+<a class="download" href="https://github.com/ohong/mac-taskline/releases/latest/download/Taskline.zip">
+<svg width="19" height="22" viewBox="0 0 22 26" fill="currentColor" aria-hidden="true"><path d="M15.6 0c.2 1.5-.5 3.1-1.4 4.2-1 1.2-2.6 2-4 1.9-.2-1.4.5-3 1.4-4.1.9-1 2.6-1.9 4-2ZM21 18.7c-.5 1.3-1 2.3-1.8 3.5-1.1 1.5-2.3 3.4-4.1 3.4-1.6 0-2.1-1-4.2-1-2.1 0-2.7 1-4.2 1-1.7 0-3-1.8-4.1-3.4C-.4 17.9-.8 12.7 1 9.8c1.3-2.1 3.5-3.3 5.5-3.3 1.8 0 3 1 4.4 1 1.3 0 2.2-1 4.4-1 1.8 0 3.8 1 5.1 2.8-4.5 2.5-3.8 8 .6 9.4Z"/></svg>
+Download for Mac</a>
+<div class="meta">Free · Apple silicon &amp; Intel · macOS 13+ <span>·</span> <a href="#install">Install guide</a></div>
+</div>
+<figure aria-label="Taskline screenshot tour">
+<div class="window">
+<img id="screen" alt="Taskline showing apps sorted by CPU use with six hardware graphs in the sidebar" src="view-0.png" width="2140" height="1380" fetchpriority="high">
+<div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+<div id="hotspots" role="group" aria-label="Explore the sidebar"></div>
+</div>
+<figcaption>
+<button id="prev" aria-label="Previous screenshot">‹</button>
+<div><b id="view" aria-live="polite">Processes</b><span> · Sample data</span></div>
+<button id="next" aria-label="Next screenshot">›</button>
+</figcaption>
+</figure>
+</section>
+<section class="about">
+<div class="features">
+<article><h2>Find the culprit.</h2><p>Sort by CPU, memory or disk activity. Expand an app to see its workers, then jump to a window or stop one process.</p></article>
+<article><h2>Watch it change.</h2><p>Trace CPU, memory, GPU, disk, network and battery activity. Pause the readings or look back up to 15 minutes.</p></article>
+<article><h2>Start clean.</h2><p>Review what launches at sign-in. Restart a user service or check which jobs exited with an error.</p></article>
+</div>
+<div id="install">
+<div><h2>Get Taskline.</h2><p>Built with Rust and GPUI. All readings stay on your Mac.</p>
+<a class="download" href="https://github.com/ohong/mac-taskline/releases/latest/download/Taskline.zip">Download for Mac <span aria-hidden="true">↓</span></a>
+</div>
+<div class="instructions">
+<h3>Opening Taskline for the first time</h3>
+<p>Unzip the download, move Taskline to Applications and open it.</p>
+<p>This release is ad-hoc signed and hasn’t been notarized by Apple. If macOS blocks it, verify the <a href="https://github.com/ohong/mac-taskline/releases/latest">release checksum</a>. If you trust the build, go to <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>.</p>
+<a href="https://github.com/ohong/mac-taskline#build-from-source">Build from source ↗</a>
+</div>
+</div>
+<footer><span>Based on <a href="https://github.com/Foxems/omarchy-taskline">omarchy-taskline</a> by Foxems.</span><a href="https://github.com/ohong/mac-taskline/blob/main/LICENSE">MIT License</a></footer>
+</section>
+</main>
+</body>
+</html>

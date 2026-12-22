@@ -1,0 +1,75 @@
+use gpui::{Image, ImageFormat};
+use std::{
+    ffi::{CStr, CString, c_char},
+    sync::Arc,
+};
+
+unsafe extern "C" {
+    fn sample_mac(processes: i32, options: i32, volumes: i32) -> *mut c_char;
+    fn free(p: *mut c_char);
+    pub fn getuid() -> u32;
+    pub fn signal_task(pid: i32, start: i64, force: i32) -> i32;
+    pub fn activate_pid(pid: i32) -> i32;
+    pub fn install_menu();
+    pub fn show_main_window();
+    pub fn hotkey(enable: i32) -> i32;
+    pub fn visible() -> i32;
+    fn set_reading(index: i32, str: *const c_char);
+    fn load_prefs() -> *mut c_char;
+    fn store_prefs(prefs: *const c_char);
+    fn icon_png(pid: i32, len: *mut usize) -> *mut u8;
+    fn agents() -> *mut c_char;
+    fn login_items(target: *const c_char, enable: i32) -> *mut c_char;
+}
+
+// Each string returned by the Objective-C bridge is a new strdup allocation.
+unsafe fn take(p: *mut c_char) -> String {
+    assert!(!p.is_null());
+    unsafe {
+        let s = CStr::from_ptr(p).to_string_lossy().into_owned();
+        free(p);
+        s
+    }
+}
+pub fn sample(processes: bool, commands: bool, gpu: bool, volumes: bool) -> String {
+    unsafe {
+        take(sample_mac(
+            processes as i32,
+            commands as i32 + 2 * gpu as i32,
+            volumes as i32,
+        ))
+    }
+}
+pub fn prefs() -> String {
+    unsafe { take(load_prefs()) }
+}
+pub fn save(s: String) {
+    unsafe { store_prefs(CString::new(s).unwrap().as_ptr()) }
+}
+pub fn reading(i: usize, s: String) {
+    unsafe { set_reading(i as i32, CString::new(s).unwrap().as_ptr()) }
+}
+pub fn icon(pid: i32) -> Option<Arc<Image>> {
+    unsafe {
+        let mut n = 0;
+        let p = icon_png(pid, &mut n);
+        if p.is_null() {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(p, n).to_vec();
+        free(p.cast());
+        Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)))
+    }
+}
+pub fn launch_agents() -> String {
+    unsafe { take(agents()) }
+}
+pub fn logins(path: Option<&str>, enable: bool) -> String {
+    let s = path.map(|p| CString::new(p).unwrap());
+    unsafe {
+        take(login_items(
+            s.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
+            enable as i32,
+        ))
+    }
+}

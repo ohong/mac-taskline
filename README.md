@@ -1,0 +1,80 @@
+# Taskline for Mac
+
+A native macOS task manager built in Rust and [GPUI](https://www.gpui.rs/). This is an independent port of [omarchy-taskline](https://github.com/Foxems/omarchy-taskline) by **Foxems**, based on version 0.3.4.
+
+[Download for Mac](https://github.com/ohong/mac-taskline/releases/latest/download/Taskline.zip) · [Explore the app](https://ohong.github.io/mac-taskline/) · [Release notes and checksums](https://github.com/ohong/mac-taskline/releases/latest)
+
+![Taskline showing grouped apps and hardware history with sample data](docs/view-0.png)
+
+## Install
+
+The universal build targets macOS 13 or later on Apple silicon and Intel. Unzip the archive, move Taskline to Applications and open it. The pulse icon in the menu bar shows quick readings and opens each page. Close the window to keep the menu item available. Press ⌘Q to quit.
+
+The downloadable build is ad-hoc signed. Apple has not notarized it. Check the SHA-256 digest against the release before opening. If Gatekeeper blocks the app and you trust the build, open **System Settings → Privacy & Security → Open Anyway** after the first launch attempt. You can also [build it locally](#build-from-source).
+
+## Find a task
+
+Type a process name, PID, owner or available window title. Enable **Apps** to group workers under their nearest application, **Mine only** to filter by owner, or **This Space** for apps with an onscreen window. Click a group to expand it. Pause freezes the readings and row order.
+
+Click a heading to sort. Drag headings to reorder columns, drag their edges to resize, and scroll horizontally to see more. The name stays pinned. Right-click a heading or choose **Columns** to change the layout in Settings. Command lines are opt-in because arguments may contain secrets.
+
+Right-click a row to switch apps, copy its PID or see available actions. Select an individual process for parent, thread and age details. **End task** sends SIGTERM. **Force quit** sends SIGKILL and may lose unsaved changes. Both require confirmation. Taskline checks the real and effective user IDs and start time immediately before signaling one PID. Other users' processes and core session processes are protected. macOS does not provide Linux's atomic pidfd signaling guarantee.
+
+| Shortcut | Action |
+| --- | --- |
+| ⌘F or Ctrl-F | Search |
+| ↑ / ↓, Page Up / Down, Home / End | Select a row |
+| ← / → | Collapse or expand a group |
+| Return | Toggle a group or activate the app |
+| Shift-F10 | Open the selected row’s actions |
+| Delete | Request termination |
+| Esc | Cancel, clear search, go back or hide |
+| ⌘1 through ⌘9 | Open Processes through Services |
+| ⌘, | Settings |
+| ⇧⌘T | Show Processes globally when enabled in Settings |
+
+Launchers can open a page with `open taskline://cpu`. Supported destinations are `processes`, `cpu`, `memory`, `gpu`, `disk`, `network`, `battery`, `startup`, `services` and `settings`. On a fresh launch, a positional argument also accepts a page or search, for example `/Applications/Taskline.app/Contents/MacOS/Taskline Safari`.
+
+## Startup and services
+
+**Startup** changes the next login. Taskline can toggle conventional session login apps and eligible plists in your Library’s LaunchAgents folder. It remembers the paths of login apps you disable so you can add them back. Restoring adds an app at the end of the login list. Use **Open Login Items** for background items controlled by their registering app. Enabling a launch agent allows it to load. Its own launch conditions determine when it runs.
+
+**Services** lists loaded launchd jobs. Filter by failure or switch to a read-only system view. Start, restart or request a stop for a job backed by a matching, user-owned LaunchAgent. Each change requires confirmation. KeepAlive jobs may start again. Refresh to check the result. Taskline does not request administrator privileges.
+
+## Reading the numbers
+
+- Sampling runs off the UI thread every 1, 2 or 5 seconds. Charts keep up to 15 minutes in memory. Only Processes scans PIDs. Startup and Services reload their lists on entry, refresh or action. Hiding or minimizing the window stops periodic sampling until the window or quick menu opens.
+- CPU percentages are fractions of the whole machine. One fully occupied thread on a ten-thread CPU is about 10%. The CPU page also shows each logical processor.
+- Memory usage estimates physical RAM less free and inactive pages. Process rows show resident memory, which can include shared pages. These figures differ from Activity Monitor’s memory pressure and app footprint.
+- Disk rates come from storage-driver counters. Mean service time divides total I/O time by completed operations. Per-process I/O uses macOS resource accounting and can differ from physical throughput. Concurrent I/O prevents deriving true drive busy time from these counters.
+- Network totals use active Ethernet and Wi-Fi interfaces. The optional process columns sample `nettop` byte counters. They can include local traffic and exclude short-lived connections. A dash means no measurement or no prior sample for a rate.
+- GPU data depends on driver counters. The optional process column estimates activity from changes in accumulated client GPU time. Apple silicon uses unified memory. Taskline does not infer per-process VRAM, GPU thermals or clock speeds from unrelated counters. Battery appears only when the driver exposes it.
+- Spaces are approximated with visible windows. macOS may withhold titles and protected process details. Taskline activates the owning application. Detached workers, hidden windows and windows on other desktops may not be attributable.
+- Measurements stay local. Taskline has no analytics or account. Preferences live in the `com.github.ohong.mac-taskline` defaults domain. The screenshots on this page and the website use sample data.
+
+## Build from source
+
+Install a current stable Rust toolchain and Xcode command line tools. The project uses GPUI’s macOS font backend and runtime Metal shaders. No separate Metal compiler is required.
+
+```sh
+git clone https://github.com/ohong/mac-taskline.git
+cd mac-taskline
+scripts/build.sh
+open target/Taskline.app
+```
+
+For the universal ZIP, install both targets with `rustup target add aarch64-apple-darwin x86_64-apple-darwin` and run `scripts/build.sh universal`. The package includes third-party notices. The build writes the app, Taskline.zip and SHA256SUMS into target.
+
+```sh
+cargo fmt --check
+cargo clippy --release --locked --all-targets -- -D warnings
+cargo test --release --locked -- --test-threads=1
+```
+
+The tests measure live macOS counters and signal only sleep processes they start. The optional `cargo test --release --locked disposable_launch_agent -- --ignored` check requires a GUI login. It creates a temporary job in your LaunchAgents folder, starts, restarts and stops it, then unloads it and removes the test plist.
+
+## Credits
+
+[Foxems](https://github.com/Foxems) created the original [omarchy-taskline](https://github.com/Foxems/omarchy-taskline/tree/d6d3507d3f042016695c67474de5ef446b70dd57) for Omarchy. Taskline for Mac adapts its workflows to the macOS menu bar, Spaces and launchd. The landing page takes inspiration from [Quiet](https://quiet.md/) and uses an original landscape.
+
+[MIT](LICENSE). The upstream notices for David Heinemeier Hansson and Foxems are retained. Dependencies and application icons shown in screenshots remain subject to their respective licenses and rights.

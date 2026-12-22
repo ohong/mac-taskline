@@ -1,0 +1,598 @@
+mod mac;
+mod manage;
+mod model;
+mod ui;
+use gpui::{prelude::*, *};
+use model::*;
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    future::poll_fn,
+    sync::{Arc, Mutex},
+    task::{Poll, Waker},
+    time::Duration,
+};
+
+static EVENTS: Mutex<(VecDeque<i32>, Option<Waker>)> = Mutex::new((VecDeque::new(), None));
+#[unsafe(no_mangle)]
+extern "C" fn taskline_open(page: i32) {
+    let mut bus = EVENTS.lock().unwrap();
+    bus.0.push_back(page);
+    if let Some(w) = bus.1.take() {
+        drop(bus);
+        w.wake();
+    }
+}
+async fn next_event() -> i32 {
+    poll_fn(|cx| {
+        let mut bus = EVENTS.lock().unwrap();
+        if let Some(page) = bus.0.pop_front() {
+            Poll::Ready(page)
+        } else {
+            bus.1 = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    })
+    .await
+}
+#[derive(Clone)]
+enum Confirm {
+    Signal(Process, bool),
+    Change(manage::Item, &'static str),
+    Reset,
+}
+struct Taskline {
+    focus: FocusHandle,
+    p: Prefs,
+    page: usize,
+    paused: bool,
+    quick: bool,
+    busy: bool,
+    pending: bool,
+    snap: Arc<Snapshot>,
+    quick_snap: Option<Arc<Snapshot>>,
+    history: History,
+    rows: Vec<Process>,
+    expanded: HashSet<Id>,
+    selected: Option<(Id, bool)>,
+    query: String,
+    searching: bool,
+    space: bool,
+    scroll: UniformListScrollHandle,
+    offset: f32,
+    device: usize,
+    volumes: bool,
+    icons: HashMap<Id, Option<Arc<Image>>>,
+    menu: Option<usize>,
+    confirm: Option<Confirm>,
+    message: String,
+    items: Vec<manage::Item>,
+    system: bool,
+    filtered: bool,
+    loading: bool,
+    revision: u64,
+    drag: Option<(usize, f32, u32, bool)>,
+    moved: bool,
+}
+impl Taskline {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut p = Prefs::parse(&mac::prefs());
+        let focus = cx.focus_handle();
+        focus.focus(window);
+        window.on_window_should_close(cx, |_, cx| {
+            cx.hide();
+            false
+        });
+        unsafe { mac::install_menu() }
+        let mut message = String::new();
+        if p.shortcut && unsafe { mac::hotkey(1) } != 0 {
+            p.shortcut = false;
+            message = "⌘⇧T is already in use.".into()
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(delay) = this.update(cx, |s, cx| {
+                    s.refresh(cx);
+                    s.p.interval
+                }) else {
+                    break;
+                };
+                Timer::after(Duration::from_secs(delay)).await;
+            }
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let page = next_event().await;
+                if cx
+                    .update(|w, cx| {
+                        this.update(cx, |s, cx| match page {
+                            -3 => {
+                                s.quick = false;
+                                s.quick_snap = None
+                            }
+                            -2 => {
+                                s.quick = true;
+                                s.refresh(cx)
+                            }
+                            10 => cx.quit(),
+                            0..=9 => {
+                                unsafe { mac::show_main_window() };
+                                cx.activate(true);
+                                w.activate_window();
+                                s.focus.focus(w);
+                                s.goto(page as usize, cx)
+                            }
+                            _ => {}
+                        })
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self {
+            focus,
+            p,
+            page: 0,
+            paused: false,
+            quick: false,
+            busy: false,
+            pending: false,
+            snap: Default::default(),
+            quick_snap: None,
+            history: Default::default(),
+            rows: vec![],
+            expanded: Default::default(),
+            selected: None,
+            query: String::new(),
+            searching: false,
+            space: false,
+            scroll: Default::default(),
+            offset: 0.,
+            device: 0,
+            volumes: false,
+            icons: Default::default(),
+            menu: None,
+            confirm: None,
+            message,
+            items: vec![],
+            system: false,
+            filtered: false,
+            loading: false,
+            revision: 0,
+            drag: None,
+            moved: false,
+        }
+    }
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let visible = unsafe { mac::visible() != 0 };
+        if (!visible || self.paused) && !self.quick {
+            return;
+        }
+        if self.busy {
+            self.pending = true;
+            return;
+        }
+        self.busy = true;
+        let menu_only = !visible || self.paused;
+        let page = if menu_only { 1 } else { self.page };
+        let p = self.p.clone();
+        let old = if menu_only {
+            self.quick_snap.clone().unwrap_or_default()
+        } else {
+            self.snap.clone()
+        };
+        let task = cx.background_spawn(async move {
+            let mut snap = Snapshot::sample(&old, page, &p);
+            if menu_only && old.when.is_none() {
+                Timer::after(Duration::from_millis(300)).await;
+                snap = Snapshot::sample(&snap, page, &p);
+            }
+            snap
+        });
+        cx.spawn(async move |this, cx| {
+            let snap = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                for (i, label) in PAGES.iter().enumerate().take(7).skip(1) {
+                    mac::reading(
+                        i,
+                        if i == 6 && snap.devices[i].is_empty() {
+                            String::new()
+                        } else {
+                            format!("{label}     {}", snap.reading(i))
+                        },
+                    )
+                }
+                if menu_only && s.quick {
+                    s.quick_snap = Some(Arc::new(snap))
+                } else if !menu_only && !s.paused && s.page == page {
+                    snap.record(&mut s.history);
+                    if (1..=6).contains(&page) {
+                        let key = s.snap.devices[page].get(s.device).map(|d| &d.key);
+                        s.device = snap.devices[page]
+                            .iter()
+                            .position(|d| Some(&d.key) == key)
+                            .unwrap_or(0);
+                    }
+                    s.snap = Arc::new(snap);
+                    if page == 0 {
+                        let live: HashSet<_> = s.snap.tasks.iter().map(|a| a.id).collect();
+                        s.icons.retain(|id, _| live.contains(id));
+                        s.expanded.retain(|id| live.contains(id));
+                        s.rebuild();
+                    }
+                    cx.notify();
+                }
+                if s.pending {
+                    s.pending = false;
+                    s.refresh(cx)
+                }
+            });
+        })
+        .detach();
+    }
+    fn rebuild(&mut self) {
+        self.rows = rows(
+            &self.snap.tasks,
+            &self.p,
+            &self.query,
+            self.space,
+            &self.expanded,
+        );
+        if self.current().is_none() {
+            self.selected = None;
+            self.menu = None;
+        }
+    }
+    fn current(&self) -> Option<&Process> {
+        self.rows
+            .iter()
+            .find(|a| Some((a.id, a.group > 0)) == self.selected)
+    }
+    fn goto(&mut self, i: usize, cx: &mut Context<Self>) {
+        if self.confirm.is_some() {
+            return;
+        }
+        self.drag = None;
+        self.page = i;
+        self.device = 0;
+        self.volumes = false;
+        self.query.clear();
+        self.searching = false;
+        self.menu = None;
+        self.filtered = false;
+        self.message.clear();
+        self.paused = false;
+        self.scroll = Default::default();
+        if matches!(i, 7 | 8) {
+            self.load(None, cx)
+        }
+        if i == 0 {
+            self.rebuild()
+        } else {
+            self.rows.clear();
+            self.selected = None;
+        }
+        self.refresh(cx);
+        cx.notify();
+    }
+    fn load(&mut self, change: Option<(manage::Item, &'static str)>, cx: &mut Context<Self>) {
+        let startup = self.page == 7;
+        let system = self.system && !startup;
+        self.scroll = Default::default();
+        self.loading = true;
+        self.items.clear();
+        self.message.clear();
+        self.revision += 1;
+        let revision = self.revision;
+        let task = cx.background_spawn(async move {
+            let message = change.map(|(item, action)| {
+                manage::apply(&item, action)
+                    .err()
+                    .unwrap_or_else(|| format!("Requested {action} for {}", item.name))
+            });
+            (manage::list(startup, system), message)
+        });
+        cx.spawn(async move |this, cx| {
+            let (result, message) = task.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.revision != revision {
+                    return;
+                }
+                s.loading = false;
+                if matches!(s.page, 7 | 8) {
+                    s.message = message.unwrap_or_default();
+                    match result {
+                        Ok(list) => s.items = list,
+                        Err(e) => s.message = e,
+                    }
+                    cx.notify()
+                }
+            });
+        })
+        .detach();
+    }
+    fn save(&mut self) {
+        mac::save(self.p.encode());
+        if self.page == 0 {
+            self.rebuild()
+        }
+    }
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        match self.confirm.take() {
+            Some(Confirm::Signal(a, force)) if a.editable() => {
+                let err = unsafe { mac::signal_task(a.id.0, a.id.1, force as i32) };
+                self.message = if err == 0 {
+                    format!("Signal sent to {} ({})", a.name, a.id.0)
+                } else {
+                    std::io::Error::from_raw_os_error(err).to_string()
+                };
+                self.refresh(cx)
+            }
+            Some(Confirm::Change(item, action)) => self.load(Some((item, action)), cx),
+            Some(Confirm::Reset) => {
+                unsafe { mac::hotkey(0) };
+                self.p = Prefs::default();
+                self.offset = 0.;
+                self.space = false;
+                self.save()
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+    fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.menu = None;
+        let Some(a) = self.current().cloned() else {
+            return;
+        };
+        match index {
+            0 if a.group > 0 => {
+                if !self.expanded.remove(&a.id) {
+                    self.expanded.insert(a.id);
+                }
+                self.rebuild()
+            }
+            0 | 4 => {
+                if unsafe { mac::activate_pid(a.id.0) } == 0 {
+                    self.message = "No window available for this process.".into()
+                }
+            }
+            1 => {
+                cx.write_to_clipboard(ClipboardItem::new_string(a.id.0.to_string()));
+                self.message = format!("Copied PID {}", a.id.0)
+            }
+            2 | 3 if a.editable() => self.confirm = Some(Confirm::Signal(a, index == 3)),
+            _ => {}
+        }
+        cx.notify()
+    }
+    fn pause(&mut self, cx: &mut Context<Self>) {
+        self.paused = !self.paused;
+        if !self.paused {
+            self.refresh(cx)
+        }
+    }
+    fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        let key = k.key.as_str();
+        let m = k.modifiers;
+        if m.platform && key == "q" {
+            cx.quit();
+            return;
+        }
+        cx.notify();
+        if self.confirm.is_some() {
+            if key == "escape" {
+                self.confirm = None
+            }
+            return;
+        }
+        if self.menu.is_some() {
+            let list = self.action_ids();
+            let i = list.iter().position(|i| Some(*i) == self.menu).unwrap_or(0);
+            match key {
+                "up" => self.menu = Some(list[(i + list.len() - 1) % list.len()]),
+                "down" => self.menu = Some(list[(i + 1) % list.len()]),
+                "enter" => self.choose(list[i], cx),
+                _ => self.menu = None,
+            }
+            return;
+        }
+        if key == "escape" {
+            if self.searching || !self.query.is_empty() {
+                self.searching = false;
+                self.query.clear();
+                if self.page == 0 {
+                    self.rebuild()
+                }
+            } else if self.selected.is_some() {
+                self.selected = None
+            } else if self.page != 0 {
+                self.goto(0, cx)
+            } else {
+                cx.hide()
+            }
+            return;
+        }
+        if m.platform || m.control {
+            match key {
+                "w" => cx.hide(),
+                "," => self.goto(9, cx),
+                "f" => {
+                    if !matches!(self.page, 0 | 7 | 8) {
+                        self.goto(0, cx)
+                    }
+                    self.searching = true
+                }
+                "r" => {
+                    if matches!(self.page, 7 | 8) {
+                        self.load(None, cx)
+                    } else {
+                        self.refresh(cx)
+                    }
+                }
+                "v" if self.searching => {
+                    if let Some(t) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                        self.query
+                            .extend(t.chars().filter(|c| !c.is_control()).take(256));
+                        self.rebuild()
+                    }
+                }
+                "a" if self.searching => {
+                    self.query.clear();
+                    self.rebuild()
+                }
+                _ if ["1", "2", "3", "4", "5", "6", "7", "8", "9"].contains(&key) => {
+                    self.goto(key.parse::<usize>().unwrap() - 1, cx)
+                }
+                _ => {}
+            }
+            return;
+        }
+        if !matches!(self.page, 0 | 7 | 8) {
+            return;
+        }
+        if self.page == 0 {
+            let last = self.rows.len().saturating_sub(1);
+            let current = self
+                .rows
+                .iter()
+                .position(|a| Some((a.id, a.group > 0)) == self.selected);
+            let ix = current.unwrap_or(0);
+            let dest = match key {
+                "up" => Some(ix.saturating_sub(1)),
+                "down" => Some(current.map_or(0, |i| i + 1)),
+                "pageup" => Some(ix.saturating_sub(12)),
+                "pagedown" => Some(ix + 12),
+                "home" if self.query.is_empty() => Some(0),
+                "end" if self.query.is_empty() => Some(last),
+                _ => None,
+            };
+            if let Some(i) = dest
+                && let Some(a) = self.rows.get(i.min(last))
+            {
+                let i = i.min(last);
+                self.selected = Some((a.id, a.group > 0));
+                self.searching = false;
+                let handle = self.scroll.0.borrow().base_handle.clone();
+                let top = (-f32::from(handle.offset().y) / 36.) as usize;
+                let count = (f32::from(handle.bounds().size.height) / 36.) as usize;
+                if i < top || i >= top + count {
+                    self.scroll.scroll_to_item(i, ScrollStrategy::Center)
+                }
+                return;
+            }
+            match key {
+                "enter" => {
+                    self.choose(0, cx);
+                    return;
+                }
+                "left" | "right" if self.query.is_empty() => {
+                    if let Some(a) = self.current()
+                        && a.group > 0
+                        && (key == "right") != self.expanded.contains(&a.id)
+                    {
+                        self.choose(0, cx)
+                    }
+                    return;
+                }
+                "delete" | "backspace" if !self.searching && self.selected.is_some() => {
+                    self.choose(2, cx);
+                    return;
+                }
+                "menu" | "f10" if self.current().is_some() => {
+                    self.menu = Some(0);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if key == "backspace" {
+            self.query.pop();
+        } else if let Some(t) = &k.key_char
+            && self.query.len() < 512
+        {
+            self.query.extend(t.chars().filter(|c| !c.is_control()))
+        } else {
+            return;
+        }
+        self.searching = true;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        if self.page == 0 {
+            self.rebuild()
+        }
+    }
+    fn action_ids(&self) -> Vec<usize> {
+        match self.current() {
+            Some(a) if a.group > 0 => vec![0, 4, 1],
+            Some(a) if a.editable() => vec![0, 1, 2, 3],
+            _ => vec![0, 1],
+        }
+    }
+}
+actions!(taskline, [Quit, Hide, Settings]);
+fn main() {
+    let target = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
+    let app = Application::new();
+    app.on_open_urls(|urls| {
+        if let Some(page) = urls.iter().find_map(|url| {
+            let name = url.strip_prefix("taskline://")?.trim_end_matches('/');
+            PAGES.iter().position(|p| p.eq_ignore_ascii_case(name))
+        }) {
+            taskline_open(page as i32)
+        }
+    });
+    app.on_reopen(|cx| {
+        cx.activate(true);
+        taskline_open(0)
+    });
+    app.run(move |cx| {
+        cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-w", Hide, None),
+            KeyBinding::new("cmd-,", Settings, None),
+        ]);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &Hide, cx| cx.hide());
+        cx.on_action(|_: &Settings, _| taskline_open(9));
+        cx.set_menus(vec![Menu {
+            name: "Taskline".into(),
+            items: vec![
+                MenuItem::action("Settings…", Settings),
+                MenuItem::separator(),
+                MenuItem::action("Close Window", Hide),
+                MenuItem::action("Quit Taskline", Quit),
+            ],
+        }]);
+        let bounds = Bounds::centered(None, size(px(1070.), px(690.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(840.), px(540.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Taskline".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(20.), px(21.))),
+                }),
+                ..Default::default()
+            },
+            |w, cx| {
+                cx.new(|cx| {
+                    let mut app = Taskline::new(w, cx);
+                    if let Some(i) = PAGES.iter().position(|p| p.eq_ignore_ascii_case(&target)) {
+                        app.goto(i, cx)
+                    } else {
+                        app.query = target;
+                    }
+                    app
+                })
+            },
+        )
+        .unwrap();
+        cx.activate(true);
+    });
+}

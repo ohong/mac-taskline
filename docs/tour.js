@@ -1,5 +1,5 @@
 const pages = ['Processes', 'CPU', 'Memory', 'GPU', 'Disk', 'Network', 'Battery', 'Startup', 'Services', 'Settings'];
-const topEdges = [60,112,164,216,268,320,372,433,472,643];
+const topEdges = [60,109,157,205,253,301,349,410,446,642];
 const caption = document.getElementById('view');
 const sidebar = document.getElementById('hotspots');
 const figure = document.querySelector('figure');
@@ -24,7 +24,7 @@ async function select(next, pointer = false) {
   slide.width = 2140;
   slide.height = 1380;
   slide.alt = 'Taskline showing ' + pages[index] + ' with sample data';
-  slide.src = 'view-' + index + '.png';
+  slide.src = 'view-' + index + '.png?v=2';
   try {
     await slide.decode();
   } catch {
@@ -55,7 +55,7 @@ pages.forEach((name, i) => {
   const button = document.createElement('button');
   button.setAttribute('aria-label', 'Preview ' + name);
   button.style.top = topEdges[i] / 6.9 + '%';
-  button.style.height = (i >= 1 && i <= 6 ? 48 : 35) / 6.9 + '%';
+  button.style.height = (i >= 1 && i <= 6 ? 44 : 32) / 6.9 + '%';
   button.onclick = event => select(i, event.detail > 0);
   sidebar.appendChild(button);
 });

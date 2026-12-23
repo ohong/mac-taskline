@@ -227,6 +227,26 @@ fn toggle(
             cx.notify()
         }))
 }
+fn meter(t: Theme, m: &Meter, color: u32) -> Div {
+    col()
+        .gap_1()
+        .py_2()
+        .child(
+            row()
+                .gap_3()
+                .child(strong(m.label.clone()).flex_1().truncate())
+                .child(label(t, m.detail.clone()).flex_shrink_0()),
+        )
+        .child(
+            div().h(px(5.)).rounded_full().bg(rgb(t.border)).child(
+                div()
+                    .rounded_full()
+                    .h_full()
+                    .w(relative(m.fraction))
+                    .bg(rgb(color)),
+            ),
+        )
+}
 fn section(s: &'static str) -> Div {
     strong(s).mt_4().mb_2().text_size(px(14.))
 }
@@ -586,9 +606,13 @@ impl Taskline {
             }))
         }
         if self.page == 9 {
-            bar = bar.child(button(t, cx, "reset", "Reset settings", false, |s, _| {
-                s.confirm = Some(Confirm::Reset)
-            }))
+            bar = bar
+                .child(button(t, cx, "reset", "Reset settings", false, |s, _| {
+                    s.ask(Confirm::Reset)
+                }))
+                .child(button(t, cx, "done", "Done", false, |s, cx| {
+                    s.goto(s.previous, cx)
+                }))
         }
         bar
     }
@@ -613,7 +637,13 @@ impl Taskline {
             .text_color(rgb(if self.p.sort == i { t.accent } else { t.muted }))
             .cursor_pointer()
             .hover(|e| e.bg(rgb(t.hover)))
-            .on_mouse_down(MouseButton::Right, cx.listener(|s, _, _, cx| s.goto(9, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|s, _, _, cx| {
+                    s.chooser = Some(0);
+                    cx.notify()
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, _, _| {
@@ -626,7 +656,7 @@ impl Taskline {
                     s.p.desc = if s.p.sort == i {
                         !s.p.desc
                     } else {
-                        !matches!(i, NAME | 5 | 6 | 9)
+                        !matches!(i, NAME | 3 | 5..=9)
                     };
                     s.p.sort = i;
                     s.save();
@@ -764,6 +794,7 @@ impl Taskline {
                         d.text_color(rgb(t.accent))
                             .font_weight(FontWeight::SEMIBOLD)
                     })
+                    .when(a.idle(i), |d| d.opacity(0.45))
                     .child(a.text(i)),
             )
         }
@@ -874,16 +905,29 @@ impl Taskline {
             .child(filters)
             .child(headers)
             .when(self.rows.is_empty(), |d| {
+                let reading = self.snap.tasks.is_empty();
                 d.child(
-                    label(
-                        t,
-                        if self.snap.when.is_none() {
-                            "Reading processes…"
-                        } else {
-                            "No matching processes"
-                        },
-                    )
-                    .p_5(),
+                    row()
+                        .p_5()
+                        .gap_3()
+                        .child(label(
+                            t,
+                            if reading {
+                                "Reading processes…"
+                            } else {
+                                "No matching processes"
+                            },
+                        ))
+                        .when(!reading, |v| {
+                            v.child(button(
+                                t,
+                                cx,
+                                "clear-filters",
+                                "Clear filters",
+                                false,
+                                |s, _| s.clear_filters(),
+                            ))
+                        }),
                 )
             })
             .child(body)
@@ -970,7 +1014,14 @@ impl Taskline {
                     col()
                         .flex_1()
                         .overflow_hidden()
-                        .child(strong(a.name.clone()).truncate())
+                        .child(
+                            strong(if a.title.trim().is_empty() {
+                                a.name.clone()
+                            } else {
+                                format!("{}   ·   {}", a.name, a.title)
+                            })
+                            .truncate(),
+                        )
                         .child(label(t, info).truncate()),
                 )
                 .child(button(t, cx, "switch", "Show app", false, |s, cx| {
@@ -988,6 +1039,8 @@ impl Taskline {
                         button(t, cx, "force", "Force quit", false, |s, cx| s.choose(3, cx))
                             .text_color(rgb(t.red)),
                     )
+            } else if a.group == 0 {
+                foot = foot.child(label(t, "Read only"))
             }
         } else {
             foot = foot
@@ -1062,18 +1115,7 @@ impl Taskline {
             view = view.child(choices)
         }
         if self.volumes {
-            for (name, value) in &self.snap.volumes {
-                view = view.child(
-                    row()
-                        .py_3()
-                        .border_b_1()
-                        .border_color(rgb(t.border))
-                        .child(strong(name.clone()))
-                        .child(grow())
-                        .child(label(t, value.clone())),
-                )
-            }
-            return view;
+            return view.children(self.snap.volumes.iter().map(|m| meter(t, m, t.metrics[i])));
         }
         let mut header = row()
             .gap_1()
@@ -1123,7 +1165,11 @@ impl Taskline {
                         .child(rate(secondary)),
                 );
         } else {
-            figure = figure.child(percent(primary))
+            figure = figure.child(if i == 6 {
+                charge(primary)
+            } else {
+                percent(primary)
+            })
         }
         let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
         let layout = bounds.clone();
@@ -1291,6 +1337,13 @@ impl Taskline {
                 return view;
             }
         }
+        if i == 3 && d.primary < 0. {
+            view = view.child(label(
+                t,
+                "No GPU utilization counter is available from the driver.",
+            ));
+        }
+        view = view.children(d.meters.iter().map(|m| meter(t, m, t.metrics[i])));
         for pair in d.details.chunks(2) {
             let mut line = row().gap_5();
             for (name, value) in pair {
@@ -1460,13 +1513,7 @@ impl Taskline {
             }
         });
         let defaults = button(t, cx, "defaults", "Reset columns", false, |s, _| {
-            let p = Prefs::default();
-            s.p.cols = p.cols;
-            s.p.widths = p.widths;
-            s.p.sort = 0;
-            s.p.desc = true;
-            s.offset = 0.;
-            s.save()
+            s.reset_columns()
         });
         let hint =
             "Command lines may contain secrets. GPU and network columns collect extra counters.";
@@ -1545,19 +1592,7 @@ impl Taskline {
                         ("show", i),
                         if pos.is_some() { "✓" } else { "＋" },
                         pos.is_some(),
-                        move |s, _| {
-                            if let Some(j) = pos {
-                                s.p.cols.remove(j);
-                                if s.p.sort == i {
-                                    s.p.sort = NAME;
-                                    s.p.desc = false
-                                }
-                            } else {
-                                s.p.cols.push(i)
-                            }
-                            s.offset = 0.;
-                            s.save()
-                        },
+                        move |s, _| s.toggle_column(i),
                     )
                     .w(px(34.)),
                 )
@@ -1595,7 +1630,11 @@ impl Taskline {
         }
         view.child(label(
             t,
-            "Taskline for Mac   ·   Based on omarchy-taskline by Foxems   ·   MIT",
+            concat!(
+                "Taskline for Mac ",
+                env!("CARGO_PKG_VERSION"),
+                "   ·   Based on omarchy-taskline by Foxems   ·   MIT"
+            ),
         ))
     }
     fn management(&self, cx: &mut Cx) -> Div {
@@ -1682,7 +1721,7 @@ impl Taskline {
                     for action in a.actions(startup) {
                         let item = a.clone();
                         line = line.child(button(t, cx, (action, i), action, false, move |s, _| {
-                            s.confirm = Some(Confirm::Change(item.clone(), action))
+                            s.ask(Confirm::Change(item.clone(), action))
                         }))
                     }
                     line
@@ -1697,14 +1736,31 @@ impl Taskline {
             .child(top)
             .child(label(t, note))
             .when(count == 0, |v| {
-                v.child(label(
-                    t,
-                    if self.loading {
-                        "Reading launchd…"
-                    } else {
-                        "No matching items"
-                    },
-                ))
+                let filtered = self.filtered || !q.is_empty();
+                v.child(
+                    row()
+                        .gap_3()
+                        .child(label(
+                            t,
+                            if self.loading {
+                                "Reading launchd…"
+                            } else if !startup && self.filtered && q.is_empty() {
+                                "No failed services"
+                            } else {
+                                "No matching items"
+                            },
+                        ))
+                        .when(!self.loading && filtered, |v| {
+                            v.child(button(
+                                t,
+                                cx,
+                                "clear-filters",
+                                "Clear filters",
+                                false,
+                                |s, _| s.clear_filters(),
+                            ))
+                        }),
+                )
             })
             .child(
                 uniform_list("services", count, render)
@@ -1758,14 +1814,37 @@ impl Taskline {
                     row()
                         .gap_2()
                         .justify_end()
-                        .child(button(t, cx, "cancel", "Cancel", false, |s, _| {
-                            s.confirm = None
-                        }))
+                        .child(
+                            button(t, cx, "cancel", "Cancel", false, |s, _| s.confirm = None)
+                                .border_2()
+                                .border_color(rgb(if self.accept { t.surface } else { t.ink })),
+                        )
                         .child(
                             button(t, cx, "confirm", action, true, |s, cx| s.confirm(cx))
-                                .bg(rgb(t.red)),
+                                .bg(rgb(t.red))
+                                .border_2()
+                                .border_color(rgb(if self.accept { t.ink } else { t.surface })),
                         ),
                 );
+        } else if let Some(current) = self.chooser {
+            panel = panel.child(strong("Process columns"));
+            for pair in (0..=NAME).collect::<Vec<_>>().chunks(2) {
+                panel =
+                    panel.child(row().gap_2().children(pair.iter().map(|&i| {
+                        let shown = self.p.cols.contains(&i);
+                        let name = if i == NAME {
+                            "Reset columns".into()
+                        } else {
+                            format!("{}  {}", if shown { "✓" } else { "＋" }, FIELDS[i])
+                        };
+                        button(t, cx, ("choose", i), name, false, move |s, _| {
+                            s.choose_column(i)
+                        })
+                        .flex_1()
+                        .border_2()
+                        .border_color(rgb(if i == current { t.accent } else { t.surface }))
+                    })));
+            }
         } else if let Some(a) = self.current() {
             panel = panel.child(strong(format!("{}   ·   {}", a.name, a.id.0)));
             for i in self.action_ids() {
@@ -1780,6 +1859,7 @@ impl Taskline {
                     1 => "Copy PID",
                     2 => "End task…",
                     3 => "Force quit…",
+                    5 => "Columns…",
                     _ => "Show app",
                 };
                 panel = panel.child(button(
@@ -1803,6 +1883,7 @@ impl Taskline {
                 MouseButton::Left,
                 cx.listener(|s, _, _, cx| {
                     s.menu = None;
+                    s.chooser = None;
                     s.confirm = None;
                     cx.notify()
                 }),
@@ -1897,8 +1978,9 @@ impl Render for Taskline {
             )
             .child(self.nav(cx))
             .child(content)
-            .when(self.confirm.is_some() || self.menu.is_some(), |e| {
-                e.child(self.overlay(cx))
-            })
+            .when(
+                self.confirm.is_some() || self.chooser.is_some() || self.menu.is_some(),
+                |e| e.child(self.overlay(cx)),
+            )
     }
 }

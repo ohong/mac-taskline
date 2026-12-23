@@ -43,8 +43,9 @@ pub fn bytes(mut n: f64) -> String {
         return DASH.into();
     }
     for unit in ["B", "KB", "MB", "GB", "TB", "PB"] {
-        if n < 1024. || unit == "PB" {
-            return if n >= 100. || unit == "B" {
+        // Step up before rounding would print 1024 of the smaller unit.
+        if n < 1023.5 || unit == "PB" {
+            return if n >= 99.95 || unit == "B" {
                 format!("{n:.0} {unit}")
             } else {
                 format!("{n:.1} {unit}")
@@ -64,8 +65,20 @@ pub fn rate(n: f64) -> String {
 pub fn percent(n: f64) -> String {
     if n < 0. {
         DASH.into()
+    } else if n > 0. && n < 0.01 {
+        "<0.01%".into()
+    } else if n > 0. && n < 0.995 {
+        format!("{n:.2}%")
     } else {
         format!("{n:.1}%")
+    }
+}
+// macOS reports whole battery percentages, so a decimal would be invented.
+pub fn charge(n: f64) -> String {
+    if n < 0. {
+        DASH.into()
+    } else {
+        format!("{n:.0}%")
     }
 }
 pub fn duration(s: i64) -> String {
@@ -238,28 +251,36 @@ impl Process {
         if i == NAME {
             return self.name.clone();
         }
-        if self.group > 0 && matches!(i, 3 | 6..=11) {
+        if self.blank(i) {
             return DASH.into();
         }
         let n = self.values[i];
         match i {
             0 | 12 => percent(n),
             1 => bytes(n),
-            2 => if self.here { "Current" } else { DASH }.into(),
+            2 => "Current".into(),
             4 | 13 | 14 => rate(n),
             5 => self.owner.clone(),
-            6 => {
-                if self.command.is_empty() {
-                    DASH.into()
-                } else {
-                    self.command.clone()
-                }
-            }
+            6 => self.command.clone(),
             9 => self.state.clone(),
             11 => duration(n as i64),
-            10 if n == 0. => DASH.into(),
             _ => format!("{n:.0}"),
         }
+    }
+    // A missing reading prints a dash and sorts last in either direction.
+    fn blank(&self, i: usize) -> bool {
+        (self.group > 0 && matches!(i, 3 | 6..=9))
+            || match i {
+                NAME | 5 | 8 => false,
+                2 => !self.here,
+                6 => self.command.is_empty(),
+                9 => self.state == DASH,
+                10 => self.values[i] <= 0.,
+                _ => self.values[i] < 0.,
+            }
+    }
+    pub fn idle(&self, i: usize) -> bool {
+        self.blank(i) || (matches!(i, 0 | 1 | 4 | 12..=14) && self.values[i] == 0.)
     }
     fn matches(&self, q: &str) -> bool {
         q.is_empty()
@@ -273,6 +294,7 @@ impl Process {
             && self.uid == unsafe { mac::getuid() }
             && self.id.0 > 1
             && self.id.0 != std::process::id() as i32
+            && self.state != "Zombie"
             && !matches!(
                 self.name.as_str(),
                 "launchd"
@@ -289,6 +311,10 @@ impl Process {
                     | "tccd"
                     | "sharedfilelistd"
                     | "talagentd"
+                    | "runningboardd"
+                    | "ViewBridgeAuxiliary"
+                    | "securityd"
+                    | "coreservicesd"
             )
     }
 }
@@ -296,6 +322,10 @@ pub fn rows(all: &[Process], p: &Prefs, q: &str, space: bool, open: &HashSet<Id>
     let q = q.to_lowercase();
     let cmp = |a: &Process, b: &Process| {
         let i = p.sort;
+        let (x, y) = (a.blank(i), b.blank(i));
+        if x || y {
+            return x.cmp(&y).then(a.id.cmp(&b.id));
+        }
         let ord = if matches!(i, NAME | 5 | 6 | 9) {
             match i {
                 NAME => a.name.cmp(&b.name),
@@ -304,13 +334,15 @@ pub fn rows(all: &[Process], p: &Prefs, q: &str, space: bool, open: &HashSet<Id>
                 _ => a.state.cmp(&b.state),
             }
         } else {
-            let (x, y) = (a.values[i], b.values[i]);
-            if i != 8 && (x < 0.) != (y < 0.) {
-                return (x < 0.).cmp(&(y < 0.));
-            }
-            x.total_cmp(&y)
+            a.values[i].total_cmp(&b.values[i])
         };
-        (if p.desc { ord.reverse() } else { ord }).then(a.id.cmp(&b.id))
+        let ord = if p.desc { ord.reverse() } else { ord };
+        if i == 0 {
+            ord.then(b.values[1].total_cmp(&a.values[1]))
+        } else {
+            ord
+        }
+        .then(a.id.cmp(&b.id))
     };
     let uid = unsafe { mac::getuid() };
     let mut apps = HashMap::new();
@@ -358,7 +390,7 @@ pub fn rows(all: &[Process], p: &Prefs, q: &str, space: bool, open: &HashSet<Id>
             continue;
         }
         group.group = items.len();
-        for i in [0, 1, 4, 12, 13, 14] {
+        for i in [0, 1, 4, 10, 12, 13, 14] {
             group.values[i] = items
                 .iter()
                 .map(|a| a.values[i])
@@ -385,6 +417,21 @@ pub fn rows(all: &[Process], p: &Prefs, q: &str, space: bool, open: &HashSet<Id>
     result
 }
 
+#[derive(Clone)]
+pub struct Meter {
+    pub label: String,
+    pub detail: String,
+    pub fraction: f32,
+}
+impl Meter {
+    fn used(label: &str, used: i64, total: i64) -> Self {
+        Self {
+            label: label.into(),
+            detail: format!("{} / {}", bytes(used as f64), bytes(total as f64)),
+            fraction: (used as f32 / total as f32).clamp(0., 1.),
+        }
+    }
+}
 #[derive(Default, Clone)]
 pub struct Device {
     pub key: String,
@@ -392,6 +439,7 @@ pub struct Device {
     pub primary: f64,
     pub secondary: f64,
     pub details: Vec<(String, String)>,
+    pub meters: Vec<Meter>,
 }
 impl Device {
     fn new(key: &str, name: &str, primary: f64) -> Self {
@@ -401,6 +449,7 @@ impl Device {
             primary,
             secondary: -1.,
             details: vec![],
+            meters: vec![],
         }
     }
     fn add(&mut self, label: &str, value: String) {
@@ -413,7 +462,7 @@ pub struct Snapshot {
     pub tasks: Vec<Process>,
     pub physical_memory: u64,
     pub cores: Vec<f64>,
-    pub volumes: Vec<(String, String)>,
+    pub volumes: Vec<Meter>,
     pub when: Option<Instant>,
     counters: HashMap<String, Vec<i64>>,
     proc_counters: HashMap<Id, [i64; 5]>,
@@ -526,6 +575,7 @@ impl Snapshot {
                     for (k, v) in [
                         ("In use", used),
                         ("Installed", n(1)),
+                        ("Available", n(1) - used),
                         ("Free", n(2)),
                         ("Inactive", n(3)),
                         ("Wired", n(4)),
@@ -535,7 +585,25 @@ impl Snapshot {
                     ] {
                         ram.add(k, bytes(v as f64))
                     }
+                    ram.meters.push(Meter::used("Memory", used, n(1)));
+                    if n(7) > 0 {
+                        ram.meters.push(Meter::used("Swap", n(6), n(7)))
+                    }
                     s.devices[2].push(ram);
+                }
+                "x" => {
+                    if n(1) > 0 {
+                        s.devices[1][0].add("Physical cores", f[1].into())
+                    }
+                    s.devices[2][0].add("Cached files", bytes(n(2) as f64));
+                }
+                "s" => {
+                    let key = format!("d{}", f[1]);
+                    if n(2) > 0
+                        && let Some(d) = s.devices[4].iter_mut().find(|d| d.key == key)
+                    {
+                        d.add("Capacity", bytes(n(2) as f64))
+                    }
                 }
                 "d" | "n" => {
                     let disk = f[0] == "d";
@@ -585,6 +653,9 @@ impl Snapshot {
                             d.add(label, bytes(n(j) as f64))
                         }
                     }
+                    if n(8) >= 0 && n(9) > 0 {
+                        d.meters.push(Meter::used("VRAM", n(8), n(9)))
+                    }
                     if n(10) > 0 {
                         d.add("Temperature", format!("{} °C", n(10)))
                     }
@@ -618,6 +689,16 @@ impl Snapshot {
                             DASH.into()
                         },
                     );
+                    for (j, label) in [(8, "Full capacity"), (9, "Design capacity")] {
+                        if n(j) > 0 {
+                            d.add(label, format!("{} mAh", n(j)))
+                        }
+                    }
+                    d.meters.push(Meter {
+                        label: "Charge".into(),
+                        detail: charge(d.primary),
+                        fraction: (d.primary as f32 / 100.).clamp(0., 1.),
+                    });
                     d.add(
                         "Power",
                         format!("{:.2} W", (n(5) * n(6)).abs() as f64 / 1e6),
@@ -633,10 +714,11 @@ impl Snapshot {
                     );
                     s.devices[6].push(d);
                 }
-                "v" => s.volumes.push((
-                    format!("{}  ·  {}", f[1], f[2]),
-                    format!("{} free of {}", bytes(n(4) as f64), bytes(n(3) as f64)),
-                )),
+                "v" => s.volumes.push(Meter {
+                    label: format!("{}  ·  {}", f[1], f[2]),
+                    detail: format!("{} available of {}", bytes(n(4) as f64), bytes(n(3) as f64)),
+                    fraction: (1. - n(4) as f32 / n(3) as f32).clamp(0., 1.),
+                }),
                 "a" => *gpu.entry(n(1) as i32).or_default() += n(2),
                 "p" => {
                     let id = (n(1) as i32, n(4));
@@ -756,6 +838,8 @@ impl Snapshot {
             } else {
                 rate(a + b)
             }
+        } else if i == 6 {
+            charge(d.primary)
         } else {
             percent(a)
         }
@@ -787,6 +871,50 @@ mod tests {
         assert_eq!(p.interval, 2);
         assert_eq!(p.widths[..2], [64, 1600]);
         assert_eq!(p.encode(), Prefs::parse(&p.encode()).encode())
+    }
+    #[test]
+    fn small_readings_and_unit_boundaries_stay_legible() {
+        assert_eq!(
+            [0., 0.004, 0.5, 0.996, 12.34, -1.].map(percent),
+            ["0.0%", "<0.01%", "0.50%", "1.0%", "12.3%", DASH]
+        );
+        assert_eq!(bytes(1023.7 * 1024.), "1.0 MB");
+        assert_eq!(bytes(99.96 * 1024.), "100 KB");
+    }
+    #[test]
+    fn missing_values_sort_last_and_groups_total_threads() {
+        let task = |pid, cpu, threads| {
+            let mut a = Process {
+                id: (pid, pid as i64),
+                app: true,
+                ..Process::default()
+            };
+            a.values[0] = cpu;
+            a.values[10] = threads;
+            a
+        };
+        let mut worker = task(4, 1., 5.);
+        worker.app = false;
+        worker.parent = 2;
+        let all = [task(1, -1., 1.), task(2, 3., 2.), task(3, 9., 1.), worker];
+        for (desc, order) in [(true, [3, 2, 4, 1]), (false, [4, 2, 3, 1])] {
+            let p = Prefs {
+                desc,
+                ..Prefs::default()
+            };
+            let ids: Vec<_> = rows(&all, &p, "", false, &HashSet::new())
+                .iter()
+                .map(|a| a.id.0)
+                .collect();
+            assert_eq!(ids, order);
+        }
+        let p = Prefs {
+            apps: true,
+            ..Prefs::default()
+        };
+        let groups = rows(&all, &p, "", false, &HashSet::new());
+        let group = groups.iter().find(|a| a.id.0 == 2).unwrap();
+        assert_eq!((group.text(10), group.text(3)), ("7".into(), DASH.into()));
     }
     #[test]
     fn group_search_handles_descendants_and_reused_pids() {
@@ -833,6 +961,15 @@ mod tests {
             assert!(!b.cores.is_empty());
             assert!(b.devices[1][0].primary >= 0.);
             assert!(b.devices[2][0].primary > 0.);
+            for (page, label) in [(1, "Physical cores"), (2, "Cached files"), (4, "Capacity")] {
+                assert!(
+                    b.devices[page]
+                        .iter()
+                        .flat_map(|d| &d.details)
+                        .any(|(k, v)| k == label && v != DASH && v != "0 B"),
+                    "missing {label}"
+                );
+            }
             let child = b.tasks.iter().find(|t| t.id.0 == pid).unwrap();
             assert!(child.editable());
             assert!(child.command.contains("sleep"));

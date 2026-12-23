@@ -192,6 +192,12 @@ static void hardware(NSMutableString *out, BOOL volumes, BOOL clients) {
                       swap.xsu_used, swap.xsu_total, chip, load[0], load[1],
                       load[2], NSProcessInfo.processInfo.systemUptime, freq,
                       fast, slow];
+    int physical = 0;
+    n = sizeof physical;
+    sysctlbyname("hw.physicalcpu", &physical, &n, NULL, 0);
+    [out appendFormat:@"x\t%d\t%llu\n", physical,
+                      page * ((uint64_t)v.external_page_count +
+                              v.purgeable_count)];
   }
   mach_port_deallocate(mach_task_self(), host);
   struct ifaddrs *ifs = NULL;
@@ -249,6 +255,12 @@ static void hardware(NSMutableString *out, BOOL volumes, BOOL clients) {
                            [s[@"Total Time (Read)"] unsignedLongLongValue] +
                                [s[@"Total Time (Write)"]
                                    unsignedLongLongValue]];
+        io_object_t media;
+        if (!IORegistryEntryGetChildEntry(obj, kIOServicePlane, &media)) {
+          [out appendFormat:@"s\t%llu\t%llu\n", key,
+                            [property(media, @"Size") unsignedLongLongValue]];
+          IOObjectRelease(media);
+        }
       } else if ([cls isEqual:@"IOAccelerator"]) {
         NSDictionary *s = property(obj, @"PerformanceStatistics");
         uint64_t key = 0;

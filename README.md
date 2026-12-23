@@ -30,16 +30,16 @@ Omarchy uses the original’s dark palette, compact monospace rows and colored u
 
 Type a process name, PID, owner or available window title. Enable **Apps** to group workers under their nearest application, **Mine only** to filter by owner, or **This Space** for apps with an onscreen window. Click a group to expand it. Pause freezes the readings and row order.
 
-Click a heading to sort. Drag headings to reorder columns, drag their edges to resize, and scroll horizontally to see more. The name stays pinned. Right-click a heading or choose **Columns** to change the layout in Settings. Command lines are opt-in because arguments may contain secrets.
+Click a heading to sort. Drag headings to reorder columns, drag their edges to resize, and scroll horizontally to see more. The name stays pinned. Right-click a heading to show or hide columns, or choose **Columns** to change the layout in Settings. Command lines are opt-in because arguments may contain secrets.
 
-Right-click a row to switch apps, copy its PID or see available actions. Select an individual process for parent, thread and age details. **End task** sends SIGTERM. **Force quit** sends SIGKILL and may lose unsaved changes. Both require confirmation. Taskline checks the real and effective user IDs and start time immediately before signaling one PID. Other users' processes and core session processes are protected. macOS does not provide Linux's atomic pidfd signaling guarantee.
+Right-click a row to switch apps, copy its PID or see available actions. Select an individual process for parent, thread and age details. **End task** sends SIGTERM. **Force quit** sends SIGKILL and may lose unsaved changes. Both require confirmation. Cancel is selected first; press Tab, then Return to confirm from the keyboard. Taskline checks the real and effective user IDs and start time immediately before signaling one PID. Other users' processes and core session processes are protected. macOS does not provide Linux's atomic pidfd signaling guarantee.
 
 | Shortcut | Action |
 | --- | --- |
 | ⌘F or Ctrl-F | Search |
 | ↑ / ↓, Page Up / Down, Home / End | Select a row |
 | ← / → | Collapse or expand a group |
-| Return | Toggle a group or activate the app |
+| Return | Select the first match, toggle a group or activate the app |
 | Shift-F10 | Open the selected row’s actions |
 | Delete | Request termination |
 | Esc | Cancel, clear search, go back or hide |
@@ -47,7 +47,7 @@ Right-click a row to switch apps, copy its PID or see available actions. Select 
 | ⌘, | Settings |
 | ⇧⌘T | Show Processes globally when enabled in Settings |
 
-Launchers can open a page with `open taskline://cpu`. Supported destinations are `processes`, `cpu`, `memory`, `gpu`, `disk`, `network`, `battery`, `startup`, `services` and `settings`. On a fresh launch, a positional argument also accepts a page or search, for example `/Applications/Taskline.app/Contents/MacOS/Taskline Safari`.
+Launchers can open a page with `open taskline://cpu`. Supported destinations are `processes`, `cpu`, `memory`, `gpu`, `disk`, `network`, `battery`, `startup`, `services` and `settings`. Any other text filters Processes, for example `open taskline://firefox`. On a fresh launch, a positional argument also accepts a page or search, for example `/Applications/Taskline.app/Contents/MacOS/Taskline Safari`.
 
 ## Startup and services
 

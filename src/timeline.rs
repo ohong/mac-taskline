@@ -1,5 +1,6 @@
-use super::*;
+use super::{Id, Process, Snapshot, Taskline, mac};
 use std::time::Instant;
+use std::{collections::VecDeque, time::Duration};
 
 #[derive(Default)]
 pub struct Timeline {

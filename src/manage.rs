@@ -97,8 +97,19 @@ pub fn list(startup: bool, system: bool) -> Result<Vec<Item>, String> {
                 });
             }
         }
-        let disabled = launchctl(&["print-disabled", &domain()])?;
+        let disabled = launchctl(&["print-disabled", &domain()]).ok();
         for (name, (path, source, off)) in local {
+            let Some(disabled) = &disabled else {
+                rows.push(Item {
+                    name,
+                    path,
+                    status: "State unavailable".into(),
+                    source: Source::ReadOnly,
+                    failed: false,
+                    enabled: false,
+                });
+                continue;
+            };
             let enabled = disabled
                 .lines()
                 .find_map(|l| {

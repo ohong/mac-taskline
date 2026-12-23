@@ -35,6 +35,40 @@ async fn next_event() -> i32 {
     })
     .await
 }
+// Text for the next FIND event. Links can only open a page or filter the table.
+static FIND_TEXT: Mutex<String> = Mutex::new(String::new());
+const FIND: i32 = 11;
+fn page_named(name: &str) -> Option<usize> {
+    let name = if name.eq_ignore_ascii_case("ram") {
+        "memory"
+    } else {
+        name
+    };
+    PAGES.iter().position(|p| p.eq_ignore_ascii_case(name))
+}
+fn search_text(s: &str) -> String {
+    s.trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(128)
+        .collect()
+}
+fn link_text(url: &str) -> Option<String> {
+    let mut raw = url
+        .strip_prefix("taskline://")?
+        .trim_end_matches('/')
+        .bytes();
+    let mut out = vec![];
+    while let Some(b) = raw.next() {
+        let hex = |b: Option<u8>| (b? as char).to_digit(16).map(|n| n as u8);
+        out.push(if b == b'%' {
+            hex(raw.next())? << 4 | hex(raw.next())?
+        } else {
+            b
+        });
+    }
+    Some(search_text(&String::from_utf8(out).ok()?))
+}
 #[derive(Clone)]
 enum Confirm {
     Signal(Process, bool),
@@ -47,6 +81,7 @@ struct Taskline {
     theme: ui::Theme,
     symbols: HashMap<(&'static str, u32), Arc<Image>>,
     page: usize,
+    previous: usize,
     paused: bool,
     quick: bool,
     busy: bool,
@@ -69,7 +104,9 @@ struct Taskline {
     volumes: bool,
     icons: HashMap<Id, Option<Arc<Image>>>,
     menu: Option<usize>,
+    chooser: Option<usize>,
     confirm: Option<Confirm>,
+    accept: bool,
     message: String,
     items: Vec<manage::Item>,
     system: bool,
@@ -120,7 +157,7 @@ impl Taskline {
                                 s.refresh(cx)
                             }
                             10 => cx.quit(),
-                            0..=9 | 20..=22 => {
+                            0..=9 | FIND | 20..=22 => {
                                 unsafe { mac::show_main_window() };
                                 cx.activate(true);
                                 w.activate_window();
@@ -132,6 +169,9 @@ impl Taskline {
                                     s.space = false;
                                     s.p.apps = true;
                                     s.goto(0, cx)
+                                } else if page == FIND {
+                                    let text = std::mem::take(&mut *FIND_TEXT.lock().unwrap());
+                                    s.find(text, cx)
                                 } else {
                                     s.goto(page as usize, cx)
                                 }
@@ -154,6 +194,7 @@ impl Taskline {
             symbols: Default::default(),
             p,
             page: 0,
+            previous: 0,
             paused: false,
             quick: false,
             busy: false,
@@ -176,7 +217,9 @@ impl Taskline {
             volumes: false,
             icons: Default::default(),
             menu: None,
+            chooser: None,
             confirm: None,
+            accept: false,
             message,
             items: vec![],
             system: false,
@@ -346,6 +389,12 @@ impl Taskline {
             self.selected = None;
             self.menu = None;
         }
+        if let Some(Confirm::Signal(a, _)) = &self.confirm
+            && !self.snap.tasks.iter().any(|b| b.id == a.id)
+        {
+            self.confirm = None;
+            self.message = "The process exited or changed.".into();
+        }
     }
     fn current(&self) -> Option<&Process> {
         self.rows
@@ -357,12 +406,16 @@ impl Taskline {
             return;
         }
         self.drag = None;
+        if i == 9 && self.page != 9 {
+            self.previous = self.page
+        }
         self.page = i;
         self.device = 0;
         self.volumes = false;
         self.query.clear();
         self.searching = false;
         self.menu = None;
+        self.chooser = None;
         self.filtered = false;
         self.message.clear();
         self.timeline.hover = None;
@@ -381,6 +434,60 @@ impl Taskline {
         }
         self.refresh(cx);
         cx.notify();
+    }
+    fn find(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.confirm.is_some() {
+            return;
+        }
+        self.goto(0, cx);
+        self.searching = true;
+        self.query = text;
+        self.rebuild()
+    }
+    fn ask(&mut self, confirm: Confirm) {
+        self.confirm = Some(confirm);
+        self.accept = false
+    }
+    fn clear_filters(&mut self) {
+        self.query.clear();
+        self.filtered = false;
+        if self.page == 0 {
+            self.space = false;
+            self.p.apps = false;
+            self.p.mine = false;
+            self.save()
+        }
+    }
+    fn toggle_column(&mut self, i: usize) {
+        if let Some(j) = self.p.cols.iter().position(|c| *c == i) {
+            self.p.cols.remove(j);
+            if self.p.sort == i {
+                self.p.sort = NAME;
+                self.p.desc = false
+            }
+        } else {
+            self.p.cols.insert(0, i)
+        }
+        self.offset = 0.;
+        self.save()
+    }
+    fn reset_columns(&mut self) {
+        let p = Prefs::default();
+        self.p.cols = p.cols;
+        self.p.widths = p.widths;
+        self.p.sort = p.sort;
+        self.p.desc = p.desc;
+        self.offset = 0.;
+        self.save()
+    }
+    fn choose_column(&mut self, i: usize) {
+        if i == NAME {
+            self.chooser = None;
+            self.reset_columns()
+        } else {
+            self.chooser = Some(i);
+            self.toggle_column(i)
+        }
     }
     fn load(&mut self, change: Option<(manage::Item, &'static str)>, cx: &mut Context<Self>) {
         let startup = self.page == 7;
@@ -430,10 +537,13 @@ impl Taskline {
         match self.confirm.take() {
             Some(Confirm::Signal(a, force)) if a.editable() => {
                 let err = unsafe { mac::signal_task(a.id.0, a.id.1, force as i32) };
-                self.message = if err == 0 {
-                    format!("Signal sent to {} ({})", a.name, a.id.0)
-                } else {
-                    std::io::Error::from_raw_os_error(err).to_string()
+                const EPERM: i32 = 1;
+                const ESRCH: i32 = 3;
+                self.message = match err {
+                    0 => format!("Signal sent to {} ({})", a.name, a.id.0),
+                    EPERM => "macOS does not allow this process to be stopped.".into(),
+                    ESRCH => "The process exited or changed.".into(),
+                    _ => std::io::Error::from_raw_os_error(err).to_string(),
                 };
                 self.refresh(cx)
             }
@@ -470,7 +580,8 @@ impl Taskline {
                 cx.write_to_clipboard(ClipboardItem::new_string(a.id.0.to_string()));
                 self.message = format!("Copied PID {}", a.id.0)
             }
-            2 | 3 if a.editable() => self.confirm = Some(Confirm::Signal(a, index == 3)),
+            2 | 3 if a.editable() => self.ask(Confirm::Signal(a, index == 3)),
+            5 => self.goto(9, cx),
             _ => {}
         }
         cx.notify()
@@ -497,8 +608,27 @@ impl Taskline {
         }
         cx.notify();
         if self.confirm.is_some() {
-            if key == "escape" {
-                self.confirm = None
+            match key {
+                "escape" => self.confirm = None,
+                "tab" | "left" | "right" => self.accept = !self.accept,
+                "enter" if !e.is_held => {
+                    if self.accept {
+                        self.confirm(cx)
+                    } else {
+                        self.confirm = None
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        if let Some(i) = self.chooser {
+            // NAME stands for the Reset columns row.
+            match key {
+                "up" => self.chooser = Some((i + NAME) % (NAME + 1)),
+                "down" => self.chooser = Some((i + 1) % (NAME + 1)),
+                "enter" | "space" => self.choose_column(i),
+                _ => self.chooser = None,
             }
             return;
         }
@@ -523,7 +653,7 @@ impl Taskline {
             } else if self.selected.is_some() {
                 self.selected = None
             } else if self.page != 0 {
-                self.goto(0, cx)
+                self.goto(if self.page == 9 { self.previous } else { 0 }, cx)
             } else {
                 cx.hide()
             }
@@ -589,11 +719,15 @@ impl Taskline {
                 .iter()
                 .position(|a| Some((a.id, a.group > 0)) == self.selected);
             let ix = current.unwrap_or(0);
+            let handle = self.scroll.0.borrow().base_handle.clone();
+            let line = self.p.appearance.row_height();
+            let count = (f32::from(handle.bounds().size.height) / line) as usize;
+            let step = count.saturating_sub(1).max(1);
             let dest = match key {
                 "up" => Some(ix.saturating_sub(1)),
                 "down" => Some(current.map_or(0, |i| i + 1)),
-                "pageup" => Some(ix.saturating_sub(12)),
-                "pagedown" => Some(ix + 12),
+                "pageup" => Some(ix.saturating_sub(step)),
+                "pagedown" => Some(ix + step),
                 "home" if self.query.is_empty() => Some(0),
                 "end" if self.query.is_empty() => Some(last),
                 _ => None,
@@ -604,10 +738,7 @@ impl Taskline {
                 let i = i.min(last);
                 self.selected = Some((a.id, a.group > 0));
                 self.searching = false;
-                let handle = self.scroll.0.borrow().base_handle.clone();
-                let top = (-f32::from(handle.offset().y) / self.p.appearance.row_height()) as usize;
-                let count = (f32::from(handle.bounds().size.height)
-                    / self.p.appearance.row_height()) as usize;
+                let top = (-f32::from(handle.offset().y) / line) as usize;
                 if i < top || i >= top + count {
                     self.scroll.scroll_to_item(i, ScrollStrategy::Center)
                 }
@@ -615,7 +746,11 @@ impl Taskline {
             }
             match key {
                 "enter" => {
-                    self.choose(0, cx);
+                    if self.current().is_some() {
+                        self.choose(0, cx)
+                    } else {
+                        self.selected = self.rows.first().map(|a| (a.id, a.group > 0))
+                    }
                     return;
                 }
                 "left" | "right" if self.query.is_empty() => {
@@ -655,9 +790,9 @@ impl Taskline {
     }
     fn action_ids(&self) -> Vec<usize> {
         match self.current() {
-            Some(a) if a.group > 0 => vec![0, 4, 1],
-            Some(a) if a.editable() => vec![0, 1, 2, 3],
-            _ => vec![0, 1],
+            Some(a) if a.group > 0 => vec![0, 4, 1, 5],
+            Some(a) if a.editable() => vec![0, 1, 5, 2, 3],
+            _ => vec![0, 1, 5],
         }
     }
 }
@@ -666,11 +801,14 @@ fn main() {
     let target = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
     let app = Application::new();
     app.on_open_urls(|urls| {
-        if let Some(page) = urls.iter().find_map(|url| {
-            let name = url.strip_prefix("taskline://")?.trim_end_matches('/');
-            PAGES.iter().position(|p| p.eq_ignore_ascii_case(name))
-        }) {
+        let Some(text) = urls.iter().find_map(|url| link_text(url)) else {
+            return;
+        };
+        if let Some(page) = page_named(&text) {
             taskline_open(page as i32)
+        } else {
+            *FIND_TEXT.lock().unwrap() = text;
+            taskline_open(FIND)
         }
     });
     app.on_reopen(|cx| {
@@ -711,10 +849,10 @@ fn main() {
             |w, cx| {
                 cx.new(|cx| {
                     let mut app = Taskline::new(w, cx);
-                    if let Some(i) = PAGES.iter().position(|p| p.eq_ignore_ascii_case(&target)) {
+                    if let Some(i) = page_named(&target) {
                         app.goto(i, cx)
                     } else {
-                        app.query = target;
+                        app.query = search_text(&target);
                     }
                     app
                 })
@@ -723,4 +861,26 @@ fn main() {
         .unwrap();
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{link_text, page_named};
+    #[test]
+    fn links_open_pages_or_filter_processes() {
+        let page = |url| page_named(&link_text(url).unwrap());
+        assert_eq!(page("taskline://cpu/"), Some(1));
+        assert_eq!(page("taskline://RAM"), Some(2));
+        let text = link_text("taskline://Google%20Chrome%0A").unwrap();
+        assert_eq!(text, "Google Chrome");
+        assert_eq!(page_named(&text), None);
+        for bad in [
+            "https://cpu",
+            "taskline://%f",
+            "taskline://%zz",
+            "taskline://%ff",
+        ] {
+            assert_eq!(link_text(bad), None);
+        }
+    }
 }

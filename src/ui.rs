@@ -160,6 +160,8 @@ fn button(
 ) -> Stateful<Div> {
     row()
         .id(id)
+        .tab_index(0)
+        .focus(|v| v.border_2().border_color(rgb(t.ink)))
         .flex_shrink_0()
         .h(px(28.))
         .px_3()
@@ -184,7 +186,8 @@ fn button(
         .when(!active, |v| v.hover(|d| d.bg(rgb(t.hover))))
         .active(|d| d.opacity(0.68))
         .child(text.into())
-        .on_click(cx.listener(move |s, _, _, cx| {
+        .on_click(cx.listener(move |s, _, w, cx| {
+            s.focus.focus(w);
             click(s, cx);
             cx.notify()
         }))
@@ -201,6 +204,8 @@ fn toggle(
     }
     row()
         .id(id)
+        .tab_index(0)
+        .focus(|v| v.border_2().border_color(rgb(t.ink)))
         .w(px(36.))
         .h(px(21.))
         .rounded_full()
@@ -222,7 +227,8 @@ fn toggle(
                 .shadow_sm()
                 .bg(rgb(0xffffff)),
         )
-        .on_click(cx.listener(move |s, _, _, cx| {
+        .on_click(cx.listener(move |s, _, w, cx| {
+            s.focus.focus(w);
             click(s, cx);
             cx.notify()
         }))
@@ -430,6 +436,8 @@ impl Taskline {
             };
             let mut b = row()
                 .id(("nav", i))
+                .tab_index(0)
+                .focus(|v| v.border_2().border_color(rgb(t.ink)))
                 .px_2()
                 .when(t.classic(), |v| {
                     v.border_l_2().border_color(rgb(if i == self.page {
@@ -455,7 +463,10 @@ impl Taskline {
                 .when(i != self.page, |v| v.hover(|d| d.bg(rgb(t.hover))))
                 .active(|v| v.opacity(0.7))
                 .child(self.symbol(SYMBOLS[i], color))
-                .on_click(cx.listener(move |s, _, _, cx| s.goto(i, cx)));
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    s.focus.focus(w);
+                    s.goto(i, cx)
+                }));
             if metric {
                 let reading = if let Some(time) = self.timeline.cursor {
                     self.snap.devices[i]
@@ -495,6 +506,8 @@ impl Taskline {
         let t = self.theme;
         row()
             .id("search")
+            .tab_index(0)
+            .focus(|v| v.border_2().border_color(rgb(t.ink)))
             .h(px(29.))
             .map(|e| {
                 if wide {
@@ -514,8 +527,10 @@ impl Taskline {
                 t.border
             }))
             .cursor(CursorStyle::IBeam)
-            .on_click(cx.listener(|s, _, _, cx| {
+            .on_click(cx.listener(|s, _, w, cx| {
+                s.focus.focus(w);
                 s.searching = true;
+                s.selection = (s.query.len(), s.query.len());
                 cx.notify()
             }))
             .child(self.symbol("magnifyingglass", t.muted))
@@ -528,22 +543,37 @@ impl Taskline {
                     } else {
                         t.ink
                     }))
-                    .child(if self.query.is_empty() {
-                        if self.searching {
-                            "│".into()
-                        } else if wide {
-                            "Find an app or window title".into()
+                    .child(if self.searching {
+                        let mut text = self.query.clone();
+                        let selection = self.selected_text();
+                        if selection.is_empty() {
+                            text.insert(selection.start, '│');
+                            StyledText::new(text)
                         } else {
-                            "Search   ⌘F".into()
+                            StyledText::new(text).with_highlights([(
+                                selection,
+                                HighlightStyle {
+                                    background_color: Some(rgb(t.accent).into()),
+                                    color: Some(rgb(0xffffff).into()),
+                                    ..Default::default()
+                                },
+                            )])
                         }
+                    } else if self.query.is_empty() {
+                        StyledText::new(if wide {
+                            "Find an app or window title"
+                        } else {
+                            "Search   ⌘F"
+                        })
                     } else {
-                        self.query.clone()
+                        StyledText::new(self.query.clone())
                     }),
             )
             .when(!self.query.is_empty(), |d| {
                 d.child(button(t, cx, "clear", "×", false, |s, cx| {
                     cx.stop_propagation();
                     s.query.clear();
+                    s.selection = (0, 0);
                     s.searching = false;
                     s.rebuild()
                 }))
@@ -628,6 +658,8 @@ impl Taskline {
         };
         row()
             .id(("field", i))
+            .tab_index(0)
+            .focus(|v| v.border_2().border_color(rgb(t.ink)))
             .w(px(width))
             .h_full()
             .flex_shrink_0()
@@ -1236,6 +1268,75 @@ impl Taskline {
                 .child(label(t, format!("{} ago", duration(self.p.span as i64))))
                 .child(label(t, if self.paused { "Pause point" } else { "Now" })),
         );
+        if let Some(end) = self.snap.when
+            && let Some(samples) = self.history.get(&d.key)
+        {
+            let mut stats = Vec::new();
+            let mut scale = 1f64;
+            for second in [false, true] {
+                let mut sum = 0.;
+                let mut count = 0;
+                let mut min = f64::INFINITY;
+                let mut max = 0f64;
+                for &(_, a, b) in samples
+                    .iter()
+                    .rev()
+                    .take_while(|v| end.duration_since(v.0) <= Duration::from_secs(self.p.span))
+                {
+                    let v = if second { b } else { a };
+                    if v >= 0. {
+                        count += 1;
+                        sum += v;
+                        min = min.min(v);
+                        max = max.max(v)
+                    }
+                }
+                if count == 0 {
+                    continue;
+                }
+                scale = scale.max(max);
+                let format = if matches!(i, 4 | 5) { rate } else { percent };
+                let name = match (i, second) {
+                    (4, false) => "Read",
+                    (4, true) => "Write",
+                    (5, false) => "Down",
+                    (5, true) => "Up",
+                    _ => "",
+                };
+                let color = if second {
+                    if i == 4 { t.metrics[1] } else { t.metrics[4] }
+                } else {
+                    t.metrics[i]
+                };
+                stats.push(
+                    row()
+                        .gap_3()
+                        .child(strong(name).text_color(rgb(color)))
+                        .child(label(
+                            t,
+                            format!(
+                                "Min  {}      Avg  {}      Peak  {}",
+                                format(min),
+                                format(sum / count as f64),
+                                format(max)
+                            ),
+                        )),
+                );
+            }
+            if !stats.is_empty() {
+                let limit = if matches!(i, 4 | 5) {
+                    rate(scale * 1.1)
+                } else {
+                    "100%".to_string()
+                };
+                view = view.child(
+                    row()
+                        .child(col().children(stats))
+                        .child(grow())
+                        .child(label(t, format!("Scale  0 – {limit}"))),
+                );
+            }
+        }
         let mut controls = row().gap_2().flex_wrap();
         if i == 1 {
             controls = controls.child(button(
@@ -1445,6 +1546,8 @@ impl Taskline {
             choices = choices.child(
                 col()
                     .id(choice.name())
+                    .tab_index(0)
+                    .focus(|v| v.border_2().border_color(rgb(t.ink)))
                     .flex_1()
                     .gap_1()
                     .items_center()
@@ -1897,6 +2000,13 @@ impl Taskline {
 }
 impl Render for Taskline {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        if self.confirm.is_some()
+            || self.chooser.is_some()
+            || self.menu.is_some()
+            || w.focused(cx).is_none()
+        {
+            self.focus.focus(w)
+        }
         let t = self.theme;
         let max = (self.p.cols.iter().map(|i| self.p.widths[*i]).sum::<u32>() as f32
             - self.table_width(w))
@@ -1965,6 +2075,7 @@ impl Render for Taskline {
             .text_color(rgb(t.ink))
             .text_size(px(if t.classic() { 12. } else { 13. }))
             .line_height(px(18.))
+            .tab_group()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::drag_move))

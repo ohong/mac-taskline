@@ -36,7 +36,11 @@ Right-click a row to switch apps, copy its PID or see available actions. Select 
 
 | Shortcut | Action |
 | --- | --- |
-| ⌘F or Ctrl-F | Search |
+| ⌘F or Ctrl-F | Select the search text |
+| Tab / Shift-Tab | Move focus between controls |
+| Shift-← / Shift-→ | Select text while searching |
+| ← / → on a graph | Step through samples |
+| Space on a graph | Pause or resume |
 | ↑ / ↓, Page Up / Down, Home / End | Select a row |
 | ← / → | Collapse or expand a group |
 | Return | Select the first match, toggle a group or activate the app |

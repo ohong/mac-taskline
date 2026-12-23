@@ -96,6 +96,7 @@ struct Taskline {
     expanded: HashSet<Id>,
     selected: Option<(Id, bool)>,
     query: String,
+    selection: (usize, usize),
     searching: bool,
     space: bool,
     scroll: UniformListScrollHandle,
@@ -209,6 +210,7 @@ impl Taskline {
             expanded: Default::default(),
             selected: None,
             query: String::new(),
+            selection: (0, 0),
             searching: false,
             space: false,
             scroll: Default::default(),
@@ -239,7 +241,11 @@ impl Taskline {
         mac::reading(
             18,
             if self.timeline.watching() {
-                format!("● {value} REC")
+                if value.is_empty() {
+                    "● REC".into()
+                } else {
+                    format!("● REC   {value}")
+                }
             } else {
                 value
             },
@@ -413,6 +419,7 @@ impl Taskline {
         self.device = 0;
         self.volumes = false;
         self.query.clear();
+        self.selection = (0, 0);
         self.searching = false;
         self.menu = None;
         self.chooser = None;
@@ -439,9 +446,13 @@ impl Taskline {
         if self.confirm.is_some() {
             return;
         }
+        if self.timeline.cursor.is_some() {
+            self.pause(cx)
+        }
         self.goto(0, cx);
         self.searching = true;
         self.query = text;
+        self.selection = (self.query.len(), self.query.len());
         self.rebuild()
     }
     fn ask(&mut self, confirm: Confirm) {
@@ -450,6 +461,7 @@ impl Taskline {
     }
     fn clear_filters(&mut self) {
         self.query.clear();
+        self.selection = (0, 0);
         self.filtered = false;
         if self.page == 0 {
             self.space = false;
@@ -598,7 +610,31 @@ impl Taskline {
             self.refresh(cx)
         }
     }
-    fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn selected_text(&self) -> std::ops::Range<usize> {
+        let (a, b) = self.selection;
+        a.min(b)..a.max(b)
+    }
+    fn edit_search(&mut self, text: &str) {
+        let range = self.selected_text();
+        let value: String = text
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(
+                256 - self.query.chars().count().min(256)
+                    + self.query[range.clone()].chars().count(),
+            )
+            .collect();
+        let end = range.start + value.len();
+        self.query.replace_range(range, &value);
+        self.selection = (end, end);
+        self.searching = true;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        if self.page == 0 {
+            self.selected = None;
+            self.rebuild()
+        }
+    }
+    fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         let key = k.key.as_str();
         let m = k.modifiers;
@@ -643,10 +679,29 @@ impl Taskline {
             }
             return;
         }
+        if key == "tab" {
+            self.searching = false;
+            if m.shift {
+                w.focus_prev()
+            } else {
+                w.focus_next()
+            }
+            return;
+        }
+        if !self.focus.is_focused(w) {
+            if matches!(key, "enter" | "space") && !m.platform && !m.control {
+                return;
+            }
+            self.focus.focus(w);
+            if key == "escape" {
+                return;
+            }
+        }
         if key == "escape" {
             if self.searching || !self.query.is_empty() {
                 self.searching = false;
                 self.query.clear();
+                self.selection = (0, 0);
                 if self.page == 0 {
                     self.rebuild()
                 }
@@ -659,6 +714,54 @@ impl Taskline {
             }
             return;
         }
+        if self.searching {
+            let (anchor, pos) = self.selection;
+            let range = self.selected_text();
+            let prev = self.query[..pos]
+                .char_indices()
+                .next_back()
+                .map_or(0, |(i, _)| i);
+            let next = pos + self.query[pos..].chars().next().map_or(0, char::len_utf8);
+            match key {
+                "left" | "right" | "home" | "end" => {
+                    let to = match key {
+                        "home" => 0,
+                        "end" => self.query.len(),
+                        "left" if m.platform => 0,
+                        "right" if m.platform => self.query.len(),
+                        "left" if !m.shift && !range.is_empty() => range.start,
+                        "right" if !m.shift && !range.is_empty() => range.end,
+                        "left" => prev,
+                        _ => next,
+                    };
+                    self.selection = (if m.shift { anchor } else { to }, to);
+                    return;
+                }
+                "backspace" | "delete" => {
+                    if range.is_empty() {
+                        self.selection.1 = if key == "delete" {
+                            next
+                        } else if m.platform {
+                            0
+                        } else {
+                            prev
+                        }
+                    }
+                    self.edit_search("");
+                    return;
+                }
+                "c" | "x" if m.platform => {
+                    if !range.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(self.query[range].into()));
+                        if key == "x" {
+                            self.edit_search("")
+                        }
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         if m.platform || m.control {
             match key {
                 "w" => cx.hide(),
@@ -670,7 +773,8 @@ impl Taskline {
                     if self.page == 0 && self.timeline.cursor.is_some() {
                         self.pause(cx)
                     }
-                    self.searching = true
+                    self.searching = true;
+                    self.selection = (0, self.query.len())
                 }
                 "r" => {
                     if matches!(self.page, 7 | 8) {
@@ -681,15 +785,10 @@ impl Taskline {
                 }
                 "v" if self.searching => {
                     if let Some(t) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                        self.query
-                            .extend(t.chars().filter(|c| !c.is_control()).take(256));
-                        self.rebuild()
+                        self.edit_search(&t)
                     }
                 }
-                "a" if self.searching => {
-                    self.query.clear();
-                    self.rebuild()
-                }
+                "a" if self.searching => self.selection = (0, self.query.len()),
                 _ if ["1", "2", "3", "4", "5", "6", "7", "8", "9"].contains(&key) => {
                     self.goto(key.parse::<usize>().unwrap() - 1, cx)
                 }
@@ -746,9 +845,10 @@ impl Taskline {
             }
             match key {
                 "enter" => {
-                    if self.current().is_some() {
+                    if self.current().is_some() && !self.searching {
                         self.choose(0, cx)
                     } else {
+                        self.searching = false;
                         self.selected = self.rows.first().map(|a| (a.id, a.group > 0))
                     }
                     return;
@@ -774,18 +874,13 @@ impl Taskline {
             }
         }
         if key == "backspace" {
-            self.query.pop();
-        } else if let Some(t) = &k.key_char
-            && self.query.len() < 512
-        {
-            self.query.extend(t.chars().filter(|c| !c.is_control()))
-        } else {
-            return;
-        }
-        self.searching = true;
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        if self.page == 0 {
-            self.rebuild()
+            self.selection = (
+                self.query.char_indices().next_back().map_or(0, |(i, _)| i),
+                self.query.len(),
+            );
+            self.edit_search("")
+        } else if let Some(t) = &k.key_char {
+            self.edit_search(t)
         }
     }
     fn action_ids(&self) -> Vec<usize> {
@@ -853,6 +948,7 @@ fn main() {
                         app.goto(i, cx)
                     } else {
                         app.query = search_text(&target);
+                        app.selection = (app.query.len(), app.query.len());
                     }
                     app
                 })

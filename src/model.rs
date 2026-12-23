@@ -932,10 +932,11 @@ mod tests {
     #[test]
     fn user_settings_round_trip_and_reject_invalid_columns() {
         let p = Prefs::parse(
-            "columns=0,1,1,16,15,6,4\nsort=15\nwidths=4,80000\ninterval=0\nspan=300\napps=true",
+            "columns=0,1,1,16,15,6,4\nsort=15\nwidths=4,80000\ninterval=0\nspan=300\napps=true\nmeter=2",
         );
         assert_eq!(p.cols, [0, 1, 6, 4]);
         assert_eq!(p.interval, 2);
+        assert_eq!(p.meter, 2);
         assert_eq!(p.widths[..2], [64, 1600]);
         assert_eq!(p.encode(), Prefs::parse(&p.encode()).encode())
     }
@@ -1062,14 +1063,14 @@ mod tests {
             "c\t100\t300\t70\t30\n",
             "c\t200\t200\t150\t50\n",
             "m\t1000\t100\t200\t200\t150\t0\t0\tApple M5\t1.00\t1.00\t1.00\t60\t0\t4\t4\t400\t150\t1\n",
-            "p\t42\t1\t501\t1000\tworker\tohong\t1000000000\t524288\t1000\t4\t0\t3\t0\t0\t\tworker --fast\t\n",
+            "p\t42\t1\t501\t1000\tworker\tuser\t1000000000\t524288\t1000\t4\t0\t3\t0\t0\t\tworker --fast\t\n",
         );
         let second = concat!(
             "t\t3000000000\n",
             "c\t150\t450\t105\t45\n",
             "c\t250\t350\t185\t65\n",
             "m\t1000\t100\t200\t200\t150\t0\t0\tApple M5\t1.00\t1.00\t1.00\t62\t0\t4\t4\t400\t150\t2\n",
-            "p\t42\t1\t501\t1000\tworker\tohong\t2000000000\t524288\t5000\t4\t0\t2\t0\t0\t\tworker --fast\t\n",
+            "p\t42\t1\t501\t1000\tworker\tuser\t2000000000\t524288\t5000\t4\t0\t2\t0\t0\t\tworker --fast\t\n",
         );
         let a = Snapshot::parse(first, &Snapshot::default(), HashMap::new());
         let b = Snapshot::parse(second, &a, HashMap::new());

@@ -31,10 +31,51 @@ impl Item {
     }
 }
 fn launchctl(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("/bin/launchctl")
+    use std::{
+        io::Read,
+        process::Stdio,
+        thread,
+        time::{Duration, Instant},
+    };
+    let mut child = Command::new("/bin/launchctl")
         .args(args)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| e.to_string())?;
+    // Drain both pipes while waiting. The system service list can exceed a pipe buffer.
+    fn drain(mut pipe: impl Read) -> std::io::Result<Vec<u8>> {
+        let mut data = Vec::new();
+        pipe.read_to_end(&mut data)?;
+        Ok(data)
+    }
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let out = thread::scope(|scope| -> std::io::Result<std::process::Output> {
+        let output = scope.spawn(move || drain(stdout));
+        let errors = scope.spawn(move || drain(stderr));
+        let start = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(std::process::Output {
+                    status,
+                    stdout: output.join().unwrap()?,
+                    stderr: errors.join().unwrap()?,
+                });
+            }
+            if start.elapsed() >= Duration::from_secs(5) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "launchctl timed out. Refresh to check the service state.",
+                ));
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    })
+    .map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }

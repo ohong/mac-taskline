@@ -20,6 +20,13 @@ On CPU, choose **Inspect peak** or click a point on the graph. Drag to scrub, us
 
 Choose **Record 10 min** on CPU before reproducing a slowdown. The menu bar shows REC while Taskline collects process history across pages and while hidden. Stop recording, pause or inspect a point to end recording early. The rolling history stays in memory and disappears on quit.
 
+<details>
+<summary>Watch a CPU spike replay with sample data</summary>
+
+![Selecting a CPU peak, stepping through nearby samples and opening the read-only Processes view](docs/replay.gif)
+
+</details>
+
 ## Appearance
 
 Open **Settings** with **⌘,** and choose **System**, **Light**, **Dark** or **Omarchy**. System follows your Mac. The first three use an AppKit Liquid Glass sidebar when built with the macOS 26 SDK or later and run on macOS 26 or later. Older systems, Reduce Transparency and Increase Contrast use a solid sidebar. The process table always stays opaque.

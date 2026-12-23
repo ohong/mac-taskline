@@ -839,7 +839,7 @@ impl Snapshot {
                 rate(a + b)
             }
         } else if i == 6 {
-            charge(d.primary)
+            charge(a)
         } else {
             percent(a)
         }

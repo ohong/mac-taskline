@@ -116,6 +116,7 @@ pub struct Prefs {
     pub mine: bool,
     pub icons: bool,
     pub shortcut: bool,
+    pub meter: usize,
     pub interval: u64,
     pub span: u64,
 }
@@ -133,6 +134,7 @@ impl Default for Prefs {
             mine: false,
             icons: true,
             shortcut: false,
+            meter: 0,
             interval: 2,
             span: 60,
         }
@@ -174,6 +176,7 @@ impl Prefs {
                 "apps" => p.apps = v == "true",
                 "icons" => p.icons = v == "true",
                 "shortcut" => p.shortcut = v == "true",
+                "meter" if n <= 2 => p.meter = n,
                 "interval" if [1, 2, 5].contains(&n) => p.interval = n as u64,
                 "span" if [30, 60, 300, 900].contains(&n) => p.span = n as u64,
                 _ => {}
@@ -195,7 +198,7 @@ impl Prefs {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "columns={cols}\nwidths={widths}\nsort={}\ndesc={}\napps={}\nmine={}\nicons={}\nshortcut={}\ninterval={}\nspan={}\nappearance={}",
+            "columns={cols}\nwidths={widths}\nsort={}\ndesc={}\napps={}\nmine={}\nicons={}\nshortcut={}\ninterval={}\nspan={}\nappearance={}\nmeter={}",
             self.sort,
             self.desc,
             self.apps,
@@ -204,7 +207,8 @@ impl Prefs {
             self.shortcut,
             self.interval,
             self.span,
-            self.appearance.name()
+            self.appearance.name(),
+            self.meter
         )
     }
     pub fn network(&self) -> bool {
@@ -440,10 +444,14 @@ fn nettop() -> HashMap<i32, (i64, i64)> {
     data
 }
 impl Snapshot {
+    #[cfg(test)]
     pub fn sample(old: &Self, page: usize, p: &Prefs) -> Self {
+        Self::collect(old, page, p, page == 0)
+    }
+    pub fn collect(old: &Self, page: usize, p: &Prefs, processes: bool) -> Self {
         let raw = mac::sample(
-            page == 0,
-            p.cols.contains(&6),
+            processes,
+            page == 0 && p.cols.contains(&6),
             page == 0 && p.cols.contains(&12),
             page == 4,
         );
@@ -739,14 +747,17 @@ impl Snapshot {
         let Some(d) = self.devices[i].first() else {
             return DASH.into();
         };
+        Self::format_reading(i, d.primary, d.secondary)
+    }
+    pub fn format_reading(i: usize, a: f64, b: f64) -> String {
         if matches!(i, 4 | 5) {
-            if d.primary < 0. || d.secondary < 0. {
+            if a < 0. || b < 0. {
                 DASH.into()
             } else {
-                rate(d.primary + d.secondary)
+                rate(a + b)
             }
         } else {
-            percent(d.primary)
+            percent(a)
         }
     }
 }

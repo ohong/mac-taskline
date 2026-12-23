@@ -12,6 +12,14 @@ The universal build targets macOS 13 or later on Apple silicon and Intel. Open *
 
 Taskline 0.2.0 is signed by **Little Ermine LLC** with Developer ID and notarized by Apple. If you downloaded 0.1.0, quit it with ⌘Q and replace the app with the new download. You can compare either download’s SHA-256 digest with the [release checksums](https://github.com/ohong/mac-taskline/releases/download/v0.2.0/SHA256SUMS).
 
+## Menu bar and history
+
+Open the pulse menu to see the three busiest apps by CPU, including their helpers. Select one to open its expanded group. Settings → Menu bar lets you replace the icon with live CPU or memory usage. Either reading keeps hardware sampling active while hidden.
+
+On CPU, choose **Inspect peak** or click a point on the graph. Drag to scrub, use ← and → to step through samples, and press Space on a chart to resume. Hover previews a reading. The selected time follows you across hardware pages and Processes, where historical rows are read-only. The five busiest sampled processes can still appear after they quit. A process that starts and exits between samples can be missed.
+
+Choose **Record 10 min** on CPU before reproducing a slowdown. The menu bar shows REC while Taskline collects process history across pages and while hidden. Stop recording, pause or inspect a point to end recording early. The rolling history stays in memory and disappears on quit.
+
 ## Appearance
 
 Open **Settings** with **⌘,** and choose **System**, **Light**, **Dark** or **Omarchy**. System follows your Mac. The first three use an AppKit Liquid Glass sidebar when built with the macOS 26 SDK or later and run on macOS 26 or later. Older systems, Reduce Transparency and Increase Contrast use a solid sidebar. The process table always stays opaque.
@@ -49,7 +57,7 @@ Launchers can open a page with `open taskline://cpu`. Supported destinations are
 
 ## Reading the numbers
 
-- Sampling runs off the UI thread every 1, 2 or 5 seconds. Charts keep up to 15 minutes in memory. Only Processes scans PIDs. Startup and Services reload their lists on entry, refresh or action. Hiding or minimizing the window stops periodic sampling until the window or quick menu opens.
+- Sampling runs off the UI thread every 1, 2 or 5 seconds. Charts keep up to 15 minutes in memory. Processes, CPU, the open quick menu and timed recordings scan PIDs. Samples without process data are labeled. Startup and Services reload their lists on entry, refresh or action. By default, hiding or minimizing the window stops periodic sampling until the window or quick menu opens.
 - CPU percentages are fractions of the whole machine. One fully occupied thread on a ten-thread CPU is about 10%. The CPU page also shows each logical processor.
 - Memory usage estimates physical RAM less free and inactive pages. Process rows show resident memory, which can include shared pages. These figures differ from Activity Monitor’s memory pressure and app footprint.
 - Disk rates come from storage-driver counters. Mean service time divides total I/O time by completed operations. Per-process I/O uses macOS resource accounting and can differ from physical throughput. Concurrent I/O prevents deriving true drive busy time from these counters.

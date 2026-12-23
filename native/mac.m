@@ -354,6 +354,9 @@ int hotkey(int enable) {
   taskline_open((int)item.tag);
 }
 - (void)menuWillOpen:(NSMenu *)menu {
+  [quick itemWithTag:19].title = @"Measuring CPU…";
+  for (int j = 20; j <= 22; j++)
+    [quick itemWithTag:j].hidden = YES;
   taskline_open(-2);
 }
 - (void)menuDidClose:(NSMenu *)menu {
@@ -375,6 +378,18 @@ void install_menu(void) {
          @"Processes", @"CPU", @"Memory", @"GPU", @"Disk", @"Network",
          @"Battery", @"Startup", @"Services", @"Settings…", @"Quit Taskline"
        ]) {
+    if (idx == 1) {
+      [quick addItem:NSMenuItem.separatorItem];
+      NSMenuItem *heading = [quick addItemWithTitle:@"Top apps by CPU" action:nil keyEquivalent:@""];
+      heading.enabled = NO;
+      heading.tag = 19;
+      for (int j = 0; j < 3; j++) {
+        NSMenuItem *app = [quick addItemWithTitle:@"" action:@selector(choose:) keyEquivalent:@""];
+        app.target = delegate;
+        app.tag = 20 + j;
+        app.hidden = YES;
+      }
+    }
     if (idx == 1 || idx == 7 || idx == 10)
       [quick addItem:NSMenuItem.separatorItem];
     NSMenuItem *item = [quick addItemWithTitle:name
@@ -388,6 +403,16 @@ void install_menu(void) {
   InstallApplicationEventHandler(&summoned, 1, &type, NULL, NULL);
 }
 void set_reading(int i, const char *str) {
+  if (i == 18) {
+    NSString *title = @(str);
+    if (![status.button.title isEqualToString:title]) {
+      status.length = str[0] ? NSVariableStatusItemLength : NSSquareStatusItemLength;
+      status.button.imagePosition = str[0] ? NSNoImage : NSImageOnly;
+      status.button.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
+      status.button.title = title;
+    }
+    return;
+  }
   NSMenuItem *item = [quick itemWithTag:i];
   item.hidden = !str[0];
   item.title = @(str);
@@ -612,4 +637,13 @@ void configure_window(int system, int dark, int glass, double sidebar) {
       break;
     }
   });
+}
+
+char *sample_clock(void) {
+  time_t now = time(NULL);
+  struct tm local;
+  localtime_r(&now, &local);
+  char text[16];
+  strftime(text, sizeof(text), "%H:%M:%S", &local);
+  return strdup(text);
 }

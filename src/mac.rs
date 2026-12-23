@@ -83,3 +83,10 @@ pub fn logins(path: Option<&str>, enable: bool) -> String {
         ))
     }
 }
+
+pub fn clock() -> String {
+    unsafe extern "C" {
+        fn sample_clock() -> *mut c_char;
+    }
+    unsafe { take(sample_clock()) }
+}

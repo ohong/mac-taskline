@@ -1,6 +1,7 @@
 mod mac;
 mod manage;
 mod model;
+mod timeline;
 mod ui;
 use gpui::{prelude::*, *};
 use model::*;
@@ -51,7 +52,10 @@ struct Taskline {
     busy: bool,
     pending: bool,
     snap: Arc<Snapshot>,
-    quick_snap: Option<Arc<Snapshot>>,
+    live: Arc<Snapshot>,
+    top_apps: Vec<Id>,
+    reveal: Option<Id>,
+    timeline: timeline::Timeline,
     history: History,
     rows: Vec<Process>,
     expanded: HashSet<Id>,
@@ -110,19 +114,27 @@ impl Taskline {
                         this.update(cx, |s, cx| match page {
                             -3 => {
                                 s.quick = false;
-                                s.quick_snap = None
                             }
                             -2 => {
                                 s.quick = true;
                                 s.refresh(cx)
                             }
                             10 => cx.quit(),
-                            0..=9 => {
+                            0..=9 | 20..=22 => {
                                 unsafe { mac::show_main_window() };
                                 cx.activate(true);
                                 w.activate_window();
                                 s.focus.focus(w);
-                                s.goto(page as usize, cx)
+                                if page >= 20 && s.confirm.is_none() {
+                                    s.reveal = s.top_apps.get(page as usize - 20).copied();
+                                    s.paused = false;
+                                    s.timeline.clear_cursor();
+                                    s.space = false;
+                                    s.p.apps = true;
+                                    s.goto(0, cx)
+                                } else {
+                                    s.goto(page as usize, cx)
+                                }
                             }
                             _ => {}
                         })
@@ -147,7 +159,10 @@ impl Taskline {
             busy: false,
             pending: false,
             snap: Default::default(),
-            quick_snap: None,
+            live: Default::default(),
+            top_apps: vec![],
+            reveal: None,
+            timeline: Default::default(),
             history: Default::default(),
             rows: vec![],
             expanded: Default::default(),
@@ -172,12 +187,33 @@ impl Taskline {
             moved: false,
         }
     }
+    fn update_meter(&self) {
+        let value = match self.p.meter {
+            1 => format!("CPU {}", self.live.reading(1)),
+            2 => format!("MEM {}", self.live.reading(2)),
+            _ => String::new(),
+        };
+        mac::reading(
+            18,
+            if self.timeline.watching() {
+                format!("● {value} REC")
+            } else {
+                value
+            },
+        )
+    }
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let visible = unsafe { mac::visible() != 0 };
         if visible && self.update_theme() {
             cx.notify();
         }
-        if (!visible || self.paused) && !self.quick {
+        let watching = self.timeline.watching();
+        if !watching && self.timeline.until.take().is_some() {
+            self.update_meter();
+            cx.notify();
+        }
+        let active = !self.paused && (visible || watching);
+        if !active && !self.quick && self.p.meter == 0 {
             return;
         }
         if self.busy {
@@ -185,26 +221,61 @@ impl Taskline {
             return;
         }
         self.busy = true;
-        let menu_only = !visible || self.paused;
-        let page = if menu_only { 1 } else { self.page };
+        let page = if visible && active { self.page } else { 1 };
+        let quick = self.quick;
+        let processes = page == 0 || quick || (active && (page == 1 || watching));
+        let old = self.live.clone();
         let p = self.p.clone();
-        let old = if menu_only {
-            self.quick_snap.clone().unwrap_or_default()
-        } else {
-            self.snap.clone()
-        };
         let task = cx.background_spawn(async move {
-            let mut snap = Snapshot::sample(&old, page, &p);
-            if menu_only && old.when.is_none() {
+            let stale = old
+                .when
+                .is_none_or(|t| t.elapsed().as_secs() > p.interval + 1);
+            let prime = stale || (processes && old.tasks.is_empty());
+            let mut snap = Snapshot::collect(&old, page, &p, processes);
+            if prime {
                 Timer::after(Duration::from_millis(300)).await;
-                snap = Snapshot::sample(&snap, page, &p);
+                snap = Snapshot::collect(&snap, page, &p, processes);
             }
-            snap
+            let apps = if quick {
+                let prefs = Prefs {
+                    apps: true,
+                    mine: p.mine,
+                    ..Prefs::default()
+                };
+                rows(&snap.tasks, &prefs, "", false, &HashSet::new())
+                    .into_iter()
+                    .filter(|a| a.values[0] >= 0.)
+                    .take(3)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (snap, apps)
         });
         cx.spawn(async move |this, cx| {
-            let snap = task.await;
+            let (snap, apps) = task.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
+                if quick && s.quick {
+                    s.top_apps = apps.iter().map(|a| a.id).collect();
+                    mac::reading(
+                        19,
+                        if apps.is_empty() {
+                            "No app readings"
+                        } else {
+                            "Top apps by CPU"
+                        }
+                        .into(),
+                    );
+                    for j in 0..3 {
+                        mac::reading(
+                            20 + j,
+                            apps.get(j)
+                                .map(|a| format!("{}     {}", a.name, percent(a.values[0])))
+                                .unwrap_or_default(),
+                        )
+                    }
+                }
                 for (i, label) in PAGES.iter().enumerate().take(7).skip(1) {
                     mac::reading(
                         i,
@@ -215,9 +286,18 @@ impl Taskline {
                         },
                     )
                 }
-                if menu_only && s.quick {
-                    s.quick_snap = Some(Arc::new(snap))
-                } else if !menu_only && !s.paused && s.page == page {
+                s.live = Arc::new(snap);
+                s.update_meter();
+                let snap = &s.live;
+                if active
+                    && !s.paused
+                    && (if visible {
+                        s.page == page
+                    } else {
+                        s.timeline.watching()
+                    })
+                {
+                    s.timeline.record(snap);
                     snap.record(&mut s.history);
                     if (1..=6).contains(&page) {
                         let key = s.snap.devices[page].get(s.device).map(|d| &d.key);
@@ -226,12 +306,23 @@ impl Taskline {
                             .position(|d| Some(&d.key) == key)
                             .unwrap_or(0);
                     }
-                    s.snap = Arc::new(snap);
+                    s.snap = snap.clone();
                     if page == 0 {
                         let live: HashSet<_> = s.snap.tasks.iter().map(|a| a.id).collect();
                         s.icons.retain(|id, _| live.contains(id));
                         s.expanded.retain(|id| live.contains(id));
-                        s.rebuild();
+                        if let Some(id) = s.reveal.take() {
+                            s.expanded.insert(id);
+                            s.selected = Some((id, true));
+                            s.rebuild();
+                            if let Some(index) = s.rows.iter().position(|a| a.id == id) {
+                                s.scroll.scroll_to_item(index, ScrollStrategy::Center);
+                            } else {
+                                s.message = "That app is no longer available.".into()
+                            }
+                        } else {
+                            s.rebuild();
+                        }
                     }
                     cx.notify();
                 }
@@ -274,12 +365,15 @@ impl Taskline {
         self.menu = None;
         self.filtered = false;
         self.message.clear();
-        self.paused = false;
+        self.timeline.hover = None;
         self.scroll = Default::default();
         if matches!(i, 7 | 8) {
             self.load(None, cx)
         }
-        if i == 0 {
+        if i != 0 {
+            self.reveal = None
+        }
+        if i == 0 && self.timeline.cursor.is_none() {
             self.rebuild()
         } else {
             self.rows.clear();
@@ -326,6 +420,7 @@ impl Taskline {
     }
     fn save(&mut self) {
         self.update_theme();
+        self.update_meter();
         mac::save(self.p.encode());
         if self.page == 0 {
             self.rebuild()
@@ -382,7 +477,13 @@ impl Taskline {
     }
     fn pause(&mut self, cx: &mut Context<Self>) {
         self.paused = !self.paused;
+        self.timeline.until = None;
+        self.update_meter();
         if !self.paused {
+            self.timeline.clear_cursor();
+            if self.page == 0 {
+                self.rebuild()
+            }
             self.refresh(cx)
         }
     }
@@ -436,6 +537,9 @@ impl Taskline {
                     if !matches!(self.page, 0 | 7 | 8) {
                         self.goto(0, cx)
                     }
+                    if self.page == 0 && self.timeline.cursor.is_some() {
+                        self.pause(cx)
+                    }
                     self.searching = true
                 }
                 "r" => {
@@ -459,6 +563,18 @@ impl Taskline {
                 _ if ["1", "2", "3", "4", "5", "6", "7", "8", "9"].contains(&key) => {
                     self.goto(key.parse::<usize>().unwrap() - 1, cx)
                 }
+                _ => {}
+            }
+            return;
+        }
+        if (1..=6).contains(&self.page) || (self.page == 0 && self.timeline.cursor.is_some()) {
+            match key {
+                "left" | "right" => {
+                    if let Some(at) = self.timeline.step(key == "right", self.p.span) {
+                        self.inspect(at)
+                    }
+                }
+                "space" => self.pause(cx),
                 _ => {}
             }
             return;

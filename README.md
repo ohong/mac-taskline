@@ -2,17 +2,17 @@
 
 A native macOS task manager built in Rust and [GPUI](https://www.gpui.rs/). This is an independent port of [omarchy-taskline](https://github.com/Foxems/omarchy-taskline) by **Foxems**, based on version 0.3.4.
 
-[Download for Mac](https://github.com/ohong/mac-taskline/releases/latest/download/Taskline.zip) · [Explore the app](https://ohong.github.io/mac-taskline/) · [Release notes and checksums](https://github.com/ohong/mac-taskline/releases/latest)
+[Build for Mac](#build-from-source) · [Explore the app](https://ohong.github.io/mac-taskline/) · [Release notes and checksums](https://github.com/ohong/mac-taskline/releases/latest)
 
 ![Taskline showing grouped apps and hardware history with sample data](docs/view-0.png)
 
 ## Install
 
-The universal build targets macOS 13 or later on Apple silicon and Intel. Unzip the archive, move Taskline to Applications and open it. The pulse icon in the menu bar shows quick readings and opens each page. Close the window to keep the menu item available. Press ⌘Q to quit.
+Taskline runs on macOS 13 or later on Apple silicon and Intel. Version 0.2.0 is signed by Little Ermine LLC and is awaiting Apple notarization. [Build from source](#build-from-source) to try it now. The earlier 0.1.0 download is ad-hoc signed and may be blocked by Gatekeeper.
 
-The downloadable build is ad-hoc signed. Apple has not notarized it. Check the SHA-256 digest against the release before opening. If Gatekeeper blocks the app and you trust the build, open **System Settings → Privacy & Security → Open Anyway** after the first launch attempt. You can also [build it locally](#build-from-source).
+The pulse icon in the menu bar shows quick readings and opens each page. Close the window to keep the menu item available. Press ⌘Q to quit.
 
-## Appearance in source builds
+## Appearance
 
 Open **Settings** with **⌘,** and choose **System**, **Light**, **Dark** or **Omarchy**. System follows your Mac. The first three use an AppKit Liquid Glass sidebar when built with the macOS 26 SDK or later and run on macOS 26 or later. Older systems, Reduce Transparency and Increase Contrast use a solid sidebar. The process table always stays opaque.
 
@@ -83,7 +83,7 @@ The tests measure live macOS counters and signal only sleep processes they start
 
 Run `scripts/archive.sh` to create a universal Xcode archive. Open the printed archive in Xcode Organizer, select **Distribute App**, choose direct distribution outside the Mac App Store and submit for notarization using the intended developer team. After Apple accepts the submission, export the notarized app.
 
-Run `scripts/release.sh /path/to/exported/Taskline.app TEAM_ID` with the publishing team’s ten-character ID. It checks the bundle version, architectures, Developer ID signature, team, stapled ticket and Gatekeeper assessment before and after ZIP extraction. Publish only the verified ZIP and checksum from the directory it prints. The ZIP from `scripts/build.sh` is for local testing.
+Install [uv](https://docs.astral.sh/uv/) for the release-only `dmgbuild` tool. Run `scripts/release.sh /path/to/exported/Taskline.app TEAM_ID` with the publishing team’s ten-character ID. It checks the bundle version, architectures, Developer ID signature, team, stapled ticket and Gatekeeper assessment on the original app, the extracted ZIP and a copy from the mounted disk image. Publish only the verified DMG, ZIP and checksums from the directory it prints. The ZIP from `scripts/build.sh` is for local testing.
 
 ## Credits
 

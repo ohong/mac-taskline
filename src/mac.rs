@@ -5,7 +5,7 @@ use std::{
 };
 
 unsafe extern "C" {
-    fn sample_mac(processes: i32, options: i32, volumes: i32) -> *mut c_char;
+    fn sample_mac_len(processes: i32, options: i32, volumes: i32, len: *mut usize) -> *mut u8;
     fn free(p: *mut c_char);
     pub fn getuid() -> u32;
     pub fn signal_task(pid: i32, start: i64, force: i32) -> i32;
@@ -36,11 +36,18 @@ unsafe fn take(p: *mut c_char) -> String {
 }
 pub fn sample(processes: bool, commands: bool, gpu: bool, volumes: bool) -> String {
     unsafe {
-        take(sample_mac(
+        let mut len = 0;
+        let p = sample_mac_len(
             processes as i32,
             commands as i32 + 2 * gpu as i32,
             volumes as i32,
-        ))
+            &mut len,
+        );
+        assert!(!p.is_null());
+        let bytes = std::slice::from_raw_parts(p, len).to_vec();
+        free(p.cast());
+        String::from_utf8(bytes)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
     }
 }
 pub fn prefs() -> String {

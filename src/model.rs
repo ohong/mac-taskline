@@ -464,6 +464,7 @@ pub struct Snapshot {
     pub cores: Vec<f64>,
     pub volumes: Vec<Meter>,
     pub when: Option<Instant>,
+    sample_ns: Option<u64>,
     counters: HashMap<String, Vec<i64>>,
     proc_counters: HashMap<Id, [i64; 5]>,
 }
@@ -498,16 +499,21 @@ impl Snapshot {
         Self::collect(old, page, p, page == 0)
     }
     pub fn collect(old: &Self, page: usize, p: &Prefs, processes: bool) -> Self {
-        let raw = mac::sample(
-            processes,
-            page == 0 && p.cols.contains(&6),
-            page == 0 && p.cols.contains(&12),
-            page == 4,
-        );
-        let net = if page == 0 && p.network() {
-            nettop()
+        let commands = page == 0 && p.cols.contains(&6);
+        let gpu = page == 0 && p.cols.contains(&12);
+        let volumes = page == 4;
+        let (raw, net) = if page == 0 && p.network() {
+            std::thread::scope(|scope| {
+                let net_handle = scope.spawn(nettop);
+                let raw = mac::sample(processes, commands, gpu, volumes);
+                let net = net_handle.join().unwrap_or_default();
+                (raw, net)
+            })
         } else {
-            HashMap::new()
+            (
+                mac::sample(processes, commands, gpu, volumes),
+                HashMap::new(),
+            )
         };
         Self::parse(&raw, old, net)
     }
@@ -515,18 +521,21 @@ impl Snapshot {
         let mut s = Self::default();
         let at = Instant::now();
         s.when = Some(at);
-        let elapsed = old
+        let mut elapsed = old
             .when
             .map(|t| at.duration_since(t).as_secs_f64())
             .unwrap_or(1.)
             .max(0.001);
         let mut gpu: HashMap<i32, i64> = HashMap::new();
         let mut busy = 0.;
+        let mut user_busy = 0.;
+        let mut sys_busy = 0.;
+        let mut has_split = false;
         let mut total = 0.;
         let time = now();
         for line in raw.lines() {
             let f: Vec<_> = line.split('\t').collect();
-            let n = |i: usize| number(f[i]);
+            let n = |i: usize| f.get(i).map_or(-1, |s| number(s));
             let mut change = |key: String, vals: Vec<i64>| {
                 let prior = old.counters.get(&key);
                 let diff = vals
@@ -538,12 +547,32 @@ impl Snapshot {
                 diff
             };
             match f[0] {
+                "t" => {
+                    if let Some(ns) = f.get(1).and_then(|v| v.parse::<u64>().ok()) {
+                        s.sample_ns = Some(ns);
+                        if let Some(prev_ns) = old.sample_ns
+                            && ns > prev_ns
+                        {
+                            elapsed = ((ns - prev_ns) as f64 / 1e9).max(0.001);
+                        }
+                    }
+                }
                 "c" => {
-                    let v = change(format!("c{}", s.cores.len()), vec![n(1), n(2)]);
+                    let vals = if f.len() >= 5 {
+                        vec![n(1), n(2), n(3), n(4)]
+                    } else {
+                        vec![n(1), n(2)]
+                    };
+                    let v = change(format!("c{}", s.cores.len()), vals);
                     let sum = v[0] + v[1];
                     s.cores.push(if v[0] >= 0. && v[1] >= 0. && sum > 0. {
                         busy += v[0];
                         total += sum;
+                        if v.len() >= 4 && v[2] >= 0. && v[3] >= 0. {
+                            user_busy += v[2];
+                            sys_busy += v[3];
+                            has_split = true;
+                        }
                         100. * v[0] / sum
                     } else {
                         -1.
@@ -555,6 +584,10 @@ impl Snapshot {
                         f[8],
                         if total > 0. { 100. * busy / total } else { -1. },
                     );
+                    if has_split && total > 0. {
+                        cpu.add("User", percent(100. * user_busy / total));
+                        cpu.add("System", percent(100. * sys_busy / total));
+                    }
                     cpu.add("Logical processors", s.cores.len().to_string());
                     cpu.add("Load · 1 / 5 / 15 min", f[9..12].join("   "));
                     cpu.add("Uptime", duration(n(12)));
@@ -568,23 +601,50 @@ impl Snapshot {
                         cpu.add("Core clusters", format!("{} + {}", n(14), n(15)))
                     }
                     s.devices[1].push(cpu);
-                    s.physical_memory = n(1).max(0) as u64;
-                    let used = (n(1) - n(2) - n(3)).max(0);
-                    let mut ram =
-                        Device::new("ram", "Physical memory", 100. * used as f64 / n(1) as f64);
-                    for (k, v) in [
-                        ("In use", used),
-                        ("Installed", n(1)),
-                        ("Available", n(1) - used),
-                        ("Free", n(2)),
-                        ("Inactive", n(3)),
-                        ("Wired", n(4)),
-                        ("Compressed", n(5)),
-                        ("Swap used", n(6)),
-                        ("Swap total", n(7)),
-                    ] {
-                        ram.add(k, bytes(v as f64))
+                    let phys = n(1).max(0);
+                    s.physical_memory = phys as u64;
+                    let (used, app_mem, cached_files, pressure) = if f.len() >= 18 {
+                        let app = n(16).max(0);
+                        let cached = n(17).max(0);
+                        let wired = n(4).max(0);
+                        let compressed = n(5).max(0);
+                        let used = (app + wired + compressed).clamp(0, phys);
+                        (used, Some(app), Some(cached), f.get(18).map(|s| number(s)))
+                    } else {
+                        ((phys - n(2) - n(3)).max(0), None, None, None)
+                    };
+                    let pct = if phys > 0 {
+                        100. * used as f64 / phys as f64
+                    } else {
+                        -1.
+                    };
+                    let mut ram = Device::new("ram", "Physical memory", pct);
+                    ram.add("In use", bytes(used as f64));
+                    ram.add("Installed", bytes(phys as f64));
+                    if let (Some(app), Some(cached)) = (app_mem, cached_files) {
+                        ram.add("App memory", bytes(app as f64));
+                        ram.add("Cached files", bytes(cached as f64));
+                    } else {
+                        ram.add("Free", bytes(n(2) as f64));
+                        ram.add("Inactive", bytes(n(3) as f64));
                     }
+                    ram.add("Wired", bytes(n(4) as f64));
+                    ram.add("Compressed", bytes(n(5) as f64));
+                    if let Some(level) = pressure
+                        && level >= 0
+                    {
+                        let label = match level {
+                            1 => "Normal",
+                            2 => "Warning",
+                            4 => "Critical",
+                            _ => DASH,
+                        };
+                        ram.add("Pressure", label.into());
+                        ram.add("Free", bytes(n(2) as f64));
+                    }
+                    ram.add("Swap used", bytes(n(6) as f64));
+                    ram.add("Swap total", bytes(n(7) as f64));
+                    ram.add("Available", bytes((phys - used) as f64));
                     ram.meters.push(Meter::used("Memory", used, n(1)));
                     if n(7) > 0 {
                         ram.meters.push(Meter::used("Swap", n(6), n(7)))
@@ -595,7 +655,6 @@ impl Snapshot {
                     if n(1) > 0 {
                         s.devices[1][0].add("Physical cores", f[1].into())
                     }
-                    s.devices[2][0].add("Cached files", bytes(n(2) as f64));
                 }
                 "s" => {
                     let key = format!("d{}", f[1]);
@@ -613,6 +672,14 @@ impl Snapshot {
                     let mut d =
                         Device::new(&key, if disk { f[2] } else { f[1] }, diff[0] / elapsed);
                     d.secondary = diff[1] / elapsed;
+                    if !disk && f.get(4) == Some(&"0") {
+                        d.name.push_str(" (down)");
+                        d.primary = -1.;
+                        d.secondary = -1.;
+                        d.add("Status", "Interface down".into());
+                        s.devices[5].push(d);
+                        continue;
+                    }
                     for (j, change) in diff.iter().enumerate().take(2) {
                         let label = if disk {
                             ["Read", "Write"]
@@ -987,6 +1054,62 @@ mod tests {
                 Some(if force { 9 } else { 15 })
             );
         }
+    }
+    #[test]
+    fn sampler_measurement_accuracy_and_backwards_compat() {
+        let first = concat!(
+            "t\t1000000000\n",
+            "c\t100\t300\t70\t30\n",
+            "c\t200\t200\t150\t50\n",
+            "m\t1000\t100\t200\t200\t150\t0\t0\tApple M5\t1.00\t1.00\t1.00\t60\t0\t4\t4\t400\t150\t1\n",
+            "p\t42\t1\t501\t1000\tworker\tohong\t1000000000\t524288\t1000\t4\t0\t3\t0\t0\t\tworker --fast\t\n",
+        );
+        let second = concat!(
+            "t\t3000000000\n",
+            "c\t150\t450\t105\t45\n",
+            "c\t250\t350\t185\t65\n",
+            "m\t1000\t100\t200\t200\t150\t0\t0\tApple M5\t1.00\t1.00\t1.00\t62\t0\t4\t4\t400\t150\t2\n",
+            "p\t42\t1\t501\t1000\tworker\tohong\t2000000000\t524288\t5000\t4\t0\t2\t0\t0\t\tworker --fast\t\n",
+        );
+        let a = Snapshot::parse(first, &Snapshot::default(), HashMap::new());
+        let b = Snapshot::parse(second, &a, HashMap::new());
+        // Elapsed comes from monotonic kernel timestamp (2.0s), not Instant::now() (~0ms).
+        // Core 0: busy delta=50, idle delta=150 -> 25%; Core 1: busy=50, idle=150 -> 25%.
+        assert!((b.cores[0] - 25.0).abs() < 1e-6);
+        assert!((b.devices[1][0].primary - 25.0).abs() < 1e-6);
+        // User delta = 35 + 35 = 70 / 400 = 17.5%; System delta = 15 + 15 = 30 / 400 = 7.5%.
+        assert!(
+            b.devices[1][0]
+                .details
+                .iter()
+                .any(|(k, v)| k == "User" && v == "17.5%")
+        );
+        assert!(
+            b.devices[1][0]
+                .details
+                .iter()
+                .any(|(k, v)| k == "System" && v == "7.5%")
+        );
+        // Activity Monitor memory used = app(400) + wired(200) + compressed(150) = 750 / 1000 = 75%.
+        assert!((b.devices[2][0].primary - 75.0).abs() < 1e-6);
+        assert!(
+            b.devices[2][0]
+                .details
+                .iter()
+                .any(|(k, v)| k == "Pressure" && v == "Warning")
+        );
+        // Process 42: CPU delta = 1s over 2s elapsed across 2 cores = 25%; Disk = 4000B / 2s = 2000 B/s.
+        let proc42 = &b.tasks[0];
+        assert!((proc42.values[0] - 25.0).abs() < 1e-6);
+        assert!((proc42.values[4] - 2000.0).abs() < 1e-6);
+        assert_eq!(proc42.state, "Running");
+        assert_eq!(a.tasks[0].state, "Sleeping");
+
+        // Legacy 16-field `m` and 3-field `c` lines still parse cleanly.
+        let legacy =
+            "c\t10\t90\nm\t1000\t100\t200\t200\t150\t0\t0\tIntel\t0.10\t0.10\t0.10\t10\t0\t0\t0\n";
+        let s = Snapshot::parse(legacy, &Snapshot::default(), HashMap::new());
+        assert!((s.devices[2][0].primary - 70.0).abs() < 1e-6);
     }
     #[test]
     fn read_only_management() {

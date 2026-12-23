@@ -2,15 +2,15 @@
 
 A native macOS task manager built in Rust and [GPUI](https://www.gpui.rs/). This is an independent port of [omarchy-taskline](https://github.com/Foxems/omarchy-taskline) by **Foxems**, based on version 0.3.4.
 
-[Build for Mac](#build-from-source) · [Explore the app](https://ohong.github.io/mac-taskline/) · [Release notes and checksums](https://github.com/ohong/mac-taskline/releases/latest)
+[Download for Mac](https://github.com/ohong/mac-taskline/releases/latest/download/Taskline.dmg) · [Explore the app](https://ohong.github.io/mac-taskline/) · [Release notes and checksums](https://github.com/ohong/mac-taskline/releases/latest)
 
 ![Taskline showing grouped apps and hardware history with sample data](docs/view-0.png)
 
 ## Install
 
-Taskline runs on macOS 13 or later on Apple silicon and Intel. Version 0.2.0 is signed by Little Ermine LLC and is awaiting Apple notarization. [Build from source](#build-from-source) to try it now. The earlier 0.1.0 download is ad-hoc signed and may be blocked by Gatekeeper.
+The universal build targets macOS 13 or later on Apple silicon and Intel. Open **Taskline.dmg**, drag Taskline to Applications, eject the disk image and open Taskline from Applications. A [ZIP download](https://github.com/ohong/mac-taskline/releases/latest/download/Taskline.zip) is also available. The pulse icon in the menu bar shows quick readings and opens each page. Close the window to keep the menu item available. Press ⌘Q to quit.
 
-The pulse icon in the menu bar shows quick readings and opens each page. Close the window to keep the menu item available. Press ⌘Q to quit.
+Taskline 0.2.0 is signed by **Little Ermine LLC** with Developer ID and notarized by Apple. If you downloaded 0.1.0, quit it with ⌘Q and replace the app with the new download. You can compare either download’s SHA-256 digest with the [release checksums](https://github.com/ohong/mac-taskline/releases/download/v0.2.0/SHA256SUMS).
 
 ## Appearance
 

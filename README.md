@@ -12,6 +12,21 @@ The universal build targets macOS 13 or later on Apple silicon and Intel. Open *
 
 Taskline 0.2.0 is signed by **Little Ermine LLC** with Developer ID and notarized by Apple. If you downloaded 0.1.0, quit it with ⌘Q and replace the app with the new download. You can compare either download’s SHA-256 digest with the [release checksums](https://github.com/ohong/mac-taskline/releases/download/v0.2.0/SHA256SUMS).
 
+## Menu bar and history
+
+Open the pulse menu to see the three busiest apps by CPU, including their helpers. Select one to open its expanded group. Settings → Menu bar lets you replace the icon with live CPU or memory usage. Either reading keeps hardware sampling active while hidden.
+
+On CPU, choose **Inspect peak** or click a point on the graph. Drag to scrub, use ← and → to step through samples, and press Space on a chart to resume. Hover previews a reading. The selected time follows you across hardware pages and Processes, where historical rows are read-only. The five busiest sampled processes can still appear after they quit. A process that starts and exits between samples can be missed.
+
+Choose **Record 10 min** on CPU before reproducing a slowdown. The menu bar shows REC while Taskline collects process history across pages and while hidden. Stop recording, pause or inspect a point to end recording early. The rolling history stays in memory and disappears on quit.
+
+<details>
+<summary>Watch a CPU spike replay with sample data</summary>
+
+![Selecting a CPU peak, stepping through nearby samples and opening the read-only Processes view](docs/replay.gif)
+
+</details>
+
 ## Appearance
 
 Open **Settings** with **⌘,** and choose **System**, **Light**, **Dark** or **Omarchy**. System follows your Mac. The first three use an AppKit Liquid Glass sidebar when built with the macOS 26 SDK or later and run on macOS 26 or later. Older systems, Reduce Transparency and Increase Contrast use a solid sidebar. The process table always stays opaque.
@@ -22,16 +37,20 @@ Omarchy uses the original’s dark palette, compact monospace rows and colored u
 
 Type a process name, PID, owner or available window title. Enable **Apps** to group workers under their nearest application, **Mine only** to filter by owner, or **This Space** for apps with an onscreen window. Click a group to expand it. Pause freezes the readings and row order.
 
-Click a heading to sort. Drag headings to reorder columns, drag their edges to resize, and scroll horizontally to see more. The name stays pinned. Right-click a heading or choose **Columns** to change the layout in Settings. Command lines are opt-in because arguments may contain secrets.
+Click a heading to sort. Drag headings to reorder columns, drag their edges to resize, and scroll horizontally to see more. The name stays pinned. Right-click a heading to show or hide columns, or choose **Columns** to change the layout in Settings. Command lines are opt-in because arguments may contain secrets.
 
-Right-click a row to switch apps, copy its PID or see available actions. Select an individual process for parent, thread and age details. **End task** sends SIGTERM. **Force quit** sends SIGKILL and may lose unsaved changes. Both require confirmation. Taskline checks the real and effective user IDs and start time immediately before signaling one PID. Other users' processes and core session processes are protected. macOS does not provide Linux's atomic pidfd signaling guarantee.
+Right-click a row to switch apps, copy its PID or see available actions. Select an individual process for parent, thread and age details. **End task** sends SIGTERM. **Force quit** sends SIGKILL and may lose unsaved changes. Both require confirmation. Cancel is selected first; press Tab, then Return to confirm from the keyboard. Taskline checks the real and effective user IDs and start time immediately before signaling one PID. Other users' processes and core session processes are protected. macOS does not provide Linux's atomic pidfd signaling guarantee.
 
 | Shortcut | Action |
 | --- | --- |
-| ⌘F or Ctrl-F | Search |
+| ⌘F or Ctrl-F | Select the search text |
+| Tab / Shift-Tab | Move focus between controls |
+| Shift-← / Shift-→ | Select text while searching |
+| ← / → on a graph | Step through samples |
+| Space on a graph | Pause or resume |
 | ↑ / ↓, Page Up / Down, Home / End | Select a row |
 | ← / → | Collapse or expand a group |
-| Return | Toggle a group or activate the app |
+| Return | Select the first match, toggle a group or activate the app |
 | Shift-F10 | Open the selected row’s actions |
 | Delete | Request termination |
 | Esc | Cancel, clear search, go back or hide |
@@ -39,7 +58,7 @@ Right-click a row to switch apps, copy its PID or see available actions. Select 
 | ⌘, | Settings |
 | ⇧⌘T | Show Processes globally when enabled in Settings |
 
-Launchers can open a page with `open taskline://cpu`. Supported destinations are `processes`, `cpu`, `memory`, `gpu`, `disk`, `network`, `battery`, `startup`, `services` and `settings`. On a fresh launch, a positional argument also accepts a page or search, for example `/Applications/Taskline.app/Contents/MacOS/Taskline Safari`.
+Launchers can open a page with `open taskline://cpu`. Supported destinations are `processes`, `cpu`, `memory`, `gpu`, `disk`, `network`, `battery`, `startup`, `services` and `settings`. Any other text filters Processes, for example `open taskline://firefox`. On a fresh launch, a positional argument also accepts a page or search, for example `/Applications/Taskline.app/Contents/MacOS/Taskline Safari`.
 
 ## Startup and services
 
@@ -49,9 +68,9 @@ Launchers can open a page with `open taskline://cpu`. Supported destinations are
 
 ## Reading the numbers
 
-- Sampling runs off the UI thread every 1, 2 or 5 seconds. Charts keep up to 15 minutes in memory. Only Processes scans PIDs. Startup and Services reload their lists on entry, refresh or action. Hiding or minimizing the window stops periodic sampling until the window or quick menu opens.
+- Sampling runs off the UI thread every 1, 2 or 5 seconds. Charts keep up to 15 minutes in memory. Processes, CPU, the open quick menu and timed recordings scan PIDs. Samples without process data are labeled. Startup and Services reload their lists on entry, refresh or action. By default, hiding or minimizing the window stops periodic sampling until the window or quick menu opens.
 - CPU percentages are fractions of the whole machine. One fully occupied thread on a ten-thread CPU is about 10%. The CPU page also shows each logical processor.
-- Memory usage estimates physical RAM less free and inactive pages. Process rows show resident memory, which can include shared pages. These figures differ from Activity Monitor’s memory pressure and app footprint.
+- Memory usage combines app, wired and compressed memory. Memory pressure appears when macOS reports it. Process rows prefer physical footprint and fall back to resident memory when necessary. Sampling times and accounting can differ from Activity Monitor.
 - Disk rates come from storage-driver counters. Mean service time divides total I/O time by completed operations. Per-process I/O uses macOS resource accounting and can differ from physical throughput. Concurrent I/O prevents deriving true drive busy time from these counters.
 - Network totals use active Ethernet and Wi-Fi interfaces. The optional process columns sample `nettop` byte counters. They can include local traffic and exclude short-lived connections. A dash means no measurement or no prior sample for a rate.
 - GPU data depends on driver counters. The optional process column estimates activity from changes in accumulated client GPU time. Apple silicon uses unified memory. Taskline does not infer per-process VRAM, GPU thermals or clock speeds from unrelated counters. Battery appears only when the driver exposes it.

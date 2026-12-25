@@ -2,7 +2,8 @@ use super::*;
 use std::time::Instant;
 
 const SIDEBAR: f32 = 220.;
-const SYMBOLS: [&str; 10] = [
+const SHARE_NOTE: &str = "Your own devices can see hardware readings and the names of the five busiest processes. Keeps sampling while hidden.";
+const SYMBOLS: [&str; 11] = [
     "list.bullet",
     "cpu",
     "memorychip",
@@ -13,6 +14,7 @@ const SYMBOLS: [&str; 10] = [
     "play.fill",
     "gearshape.2",
     "gearshape",
+    "desktopcomputer",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -351,11 +353,18 @@ impl Taskline {
         }
         icon
     }
-    fn trace(&self, d: &Device, i: usize, big: bool) -> impl IntoElement {
+    fn trace(
+        &self,
+        r: &timeline::Readings,
+        d: &Device,
+        i: usize,
+        big: bool,
+        step: f32,
+    ) -> impl IntoElement + use<> {
         let t = self.theme;
         let span = if big { self.p.span } else { 60 } as f32;
-        let now = self.snap.when.unwrap_or_else(Instant::now);
-        let points: Vec<_> = self
+        let now = r.snap.when.unwrap_or_else(Instant::now);
+        let points: Vec<_> = r
             .history
             .get(&d.key)
             .into_iter()
@@ -378,13 +387,13 @@ impl Taskline {
                 .collect(),
             t.metrics[i],
             big,
-            self.timeline
+            r.timeline
                 .cursor
-                .or(self.timeline.hover)
+                .or(r.timeline.hover)
                 .filter(|_| big)
                 .map(|at| 1. - now.duration_since(at).as_secs_f32() / span)
                 .filter(|x| *x >= 0.),
-            (self.p.interval as f32 + 0.8) / span,
+            (step + 0.8) / span,
         )
     }
     fn nav(&mut self, cx: &mut Cx) -> Div {
@@ -413,9 +422,14 @@ impl Taskline {
                     .child(strong("Taskline").text_size(px(15.)))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
             );
-        for (i, &name) in PAGES.iter().enumerate() {
+        let remote = self.remote().is_some();
+        for i in std::iter::once(FLEET).chain(0..FLEET) {
+            let name = PAGES[i];
+            if remote && matches!(i, 7 | 8) {
+                continue;
+            }
             let metric = (1..=6).contains(&i);
-            if i == 6 && self.snap.when.is_some() && self.snap.devices[i].is_empty() {
+            if i == 6 && self.view().snap.when.is_some() && self.view().snap.devices[i].is_empty() {
                 continue;
             }
             if i == 7 && t.classic() {
@@ -468,35 +482,39 @@ impl Taskline {
                     s.goto(i, cx)
                 }));
             if metric {
-                let reading = if let Some(time) = self.timeline.cursor {
-                    self.snap.devices[i]
+                let reading = if let Some(time) = self.view().timeline.cursor {
+                    self.view().snap.devices[i]
                         .first()
-                        .and_then(|d| self.history.get(&d.key))
+                        .and_then(|d| self.view().history.get(&d.key))
                         .and_then(|samples| samples.iter().rev().find(|v| v.0 == time))
                         .map(|(_, a, b)| Snapshot::format_reading(i, *a, *b))
                         .unwrap_or_else(|| "—".into())
                 } else {
-                    self.snap.reading(i)
+                    self.view().snap.reading(i)
                 };
                 b = b.child(col().flex_1().child(strong(name)).child(label(t, reading)));
-                if let Some(device) = self.snap.devices[i].first() {
-                    b = b.child(
-                        div()
-                            .w(px(54.))
-                            .h(px(26.))
-                            .child(self.trace(device, i, false)),
-                    )
+                if let Some(device) = self.view().snap.devices[i].first() {
+                    b = b.child(div().w(px(54.)).h(px(26.)).child(self.trace(
+                        self.view(),
+                        device,
+                        i,
+                        false,
+                        self.step(),
+                    )))
                 }
             } else {
                 b = b
-                    .when(t.classic() && i == 0, |v| {
-                        v.child(
-                            col()
-                                .child(strong(name))
-                                .child(label(t, format!("{} processes", self.snap.tasks.len()))),
-                        )
+                    .when(t.classic() && i == 0 && !remote, |v| {
+                        v.child(col().child(strong(name)).child(label(
+                            t,
+                            format!("{} processes", self.view().snap.tasks.len()),
+                        )))
                     })
-                    .when(!t.classic() || i != 0, |v| v.child(strong(name)))
+                    .when(!t.classic() || i != 0 || remote, |v| v.child(strong(name)))
+                    .when(i == FLEET && remote, |v| {
+                        let name = self.machine.clone().unwrap_or_default();
+                        v.child(grow()).child(label(t, name).truncate())
+                    })
             }
             nav = nav.child(b)
         }
@@ -581,6 +599,13 @@ impl Taskline {
     }
     fn toolbar(&mut self, cx: &mut Cx) -> Div {
         let t = self.theme;
+        let remote = self.remote().filter(|_| self.page <= 6);
+        let title = match remote {
+            Some(m) => format!("{}   ·   {}", m.peer.name, PAGES[self.page]),
+            None => PAGES[self.page].into(),
+        };
+        let trouble = remote.filter(|m| !m.live()).map(|m| m.status());
+        let remote = remote.is_some();
         let mut bar = row()
             .flex_shrink_0()
             .h(px(60.))
@@ -596,22 +621,30 @@ impl Taskline {
                     .flex_1()
                     .h_full()
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
-                    .child(strong(PAGES[self.page]).text_size(px(if t.classic() {
-                        16.
-                    } else {
-                        21.
-                    }))),
+                    .child(strong(title).text_size(px(if t.classic() { 16. } else { 21. }))),
             );
         if t.classic()
-            && let Some((_, up)) = self.snap.devices[1]
+            && let Some((_, up)) = self.view().snap.devices[1]
                 .first()
                 .and_then(|d| d.details.iter().find(|(k, _)| k == "Uptime"))
         {
             bar = bar.child(label(t, format!("Up {up}")));
         }
-        if matches!(self.page, 7 | 8)
-            || (self.page == 0 && !t.classic() && self.timeline.cursor.is_none())
-        {
+        if let Some(trouble) = trouble {
+            bar = bar.child(label(t, trouble).text_color(rgb(t.red)));
+        }
+        if remote {
+            let page = self.page;
+            bar = bar.child(button(
+                t,
+                cx,
+                "this-mac",
+                "Show This Mac",
+                false,
+                move |s, cx| s.open(None, page, cx),
+            ));
+        }
+        if matches!(self.page, 7 | 8) || (self.page == 0 && !t.classic() && !self.replaying()) {
             bar = bar.child(self.search(cx, false));
         }
         if self.page <= 6 {
@@ -797,9 +830,10 @@ impl Taskline {
         for &i in &self.p.cols {
             let meter = match (t.classic(), i) {
                 (true, 0) => Some((t.metrics[1], a.values[i] / 100.)),
-                (true, 1) if self.snap.physical_memory > 0 => {
-                    Some((t.metrics[2], a.values[i] / self.snap.physical_memory as f64))
-                }
+                (true, 1) if self.local.snap.physical_memory > 0 => Some((
+                    t.metrics[2],
+                    a.values[i] / self.local.snap.physical_memory as f64,
+                )),
                 (true, 12) => Some((t.metrics[3], a.values[i] / 100.)),
                 _ => None,
             };
@@ -937,7 +971,7 @@ impl Taskline {
             .child(filters)
             .child(headers)
             .when(self.rows.is_empty(), |d| {
-                let reading = self.snap.tasks.is_empty();
+                let reading = self.local.snap.tasks.is_empty();
                 d.child(
                     row()
                         .p_5()
@@ -1076,7 +1110,10 @@ impl Taskline {
             }
         } else {
             foot = foot
-                .child(label(t, format!("{} processes", self.snap.tasks.len())))
+                .child(label(
+                    t,
+                    format!("{} processes", self.local.snap.tasks.len()),
+                ))
                 .child(grow())
                 .child(label(t, "Type to search   ·   Right-click for actions"))
         }
@@ -1102,7 +1139,7 @@ impl Taskline {
     fn performance(&self, cx: &mut Cx) -> Div {
         let t = self.theme;
         let i = self.page;
-        let devices = &self.snap.devices[i];
+        let devices = &self.view().snap.devices[i];
         let mut view = col().px_5().pb_5().gap_3();
         let Some(d) = devices.get(self.device).or_else(|| devices.first()) else {
             return view.child(label(t, "No readings available."));
@@ -1123,7 +1160,8 @@ impl Taskline {
                 ))
             }
         }
-        if i == 4 {
+        let remote = self.remote().is_some();
+        if i == 4 && !remote {
             if devices.len() == 1 {
                 choices = choices.child(button(
                     t,
@@ -1143,11 +1181,17 @@ impl Taskline {
                 |s, _| s.volumes = true,
             ));
         }
-        if devices.len() > 1 || i == 4 {
+        if devices.len() > 1 || (i == 4 && !remote) {
             view = view.child(choices)
         }
         if self.volumes {
-            return view.children(self.snap.volumes.iter().map(|m| meter(t, m, t.metrics[i])));
+            return view.children(
+                self.view()
+                    .snap
+                    .volumes
+                    .iter()
+                    .map(|m| meter(t, m, t.metrics[i])),
+            );
         }
         let mut header = row()
             .gap_1()
@@ -1161,7 +1205,7 @@ impl Taskline {
                 name,
                 self.p.span == sec as u64,
                 move |s, _| {
-                    s.timeline.clear_cursor();
+                    s.view_mut().timeline.clear_cursor();
                     s.p.span = sec as u64;
                     s.save()
                 },
@@ -1173,10 +1217,11 @@ impl Taskline {
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(t.metrics[i]));
         let selected = self
+            .view()
             .timeline
             .cursor
-            .and_then(|at| self.history.get(&d.key)?.iter().find(|v| v.0 == at));
-        let (primary, secondary) = match (self.timeline.cursor, selected) {
+            .and_then(|at| self.view().history.get(&d.key)?.iter().find(|v| v.0 == at));
+        let (primary, secondary) = match (self.view().timeline.cursor, selected) {
             (_, Some((_, a, b))) => (*a, *b),
             (Some(_), None) => (-1., -1.),
             _ => (d.primary, d.secondary),
@@ -1209,15 +1254,16 @@ impl Taskline {
             let b = bounds.get();
             let ratio = f32::from(x - b.origin.x) / f32::from(b.size.width).max(1.);
             let age = (1. - ratio.clamp(0., 1.)) * s.p.span as f32;
-            let end = s.snap.when?;
+            let end = s.view().snap.when?;
             let distance = |at: Instant| (end.duration_since(at).as_secs_f32() - age).abs();
-            s.timeline
+            s.view()
+                .timeline
                 .frames
                 .iter()
                 .rev()
                 .take_while(|f| end.duration_since(f.at).as_secs_f32() <= s.p.span as f32)
                 .min_by(|a, b| distance(a.at).total_cmp(&distance(b.at)))
-                .filter(|f| distance(f.at) <= s.p.interval as f32 * 0.6 + 0.3)
+                .filter(|f| distance(f.at) <= s.step() * 0.6 + 0.3)
                 .map(|f| f.at)
         };
         let hover = nearest.clone();
@@ -1227,29 +1273,30 @@ impl Taskline {
             .h(px(180.))
             .w_full()
             .cursor_crosshair()
-            .child(self.trace(d, i, true))
+            .child(self.trace(self.view(), d, i, true, self.step()))
             .child(
                 canvas(move |b, _, _| layout.set(b), |_, _, _, _| {})
                     .absolute()
                     .inset_0(),
             )
             .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
-                if s.timeline.cursor.is_none() || e.pressed_button == Some(MouseButton::Left) {
+                if s.view().timeline.cursor.is_none() || e.pressed_button == Some(MouseButton::Left)
+                {
                     let at = hover(s, e.position.x);
                     if e.pressed_button == Some(MouseButton::Left) {
                         if let Some(at) = at {
                             s.inspect(at);
                             cx.notify()
                         }
-                    } else if s.timeline.hover != at {
-                        s.timeline.hover = at;
+                    } else if s.view().timeline.hover != at {
+                        s.view_mut().timeline.hover = at;
                         cx.notify()
                     }
                 }
             }))
             .on_hover(cx.listener(|s, over: &bool, _, cx| {
                 if !over {
-                    s.timeline.hover = None;
+                    s.view_mut().timeline.hover = None;
                     cx.notify()
                 }
             }))
@@ -1268,8 +1315,8 @@ impl Taskline {
                 .child(label(t, format!("{} ago", duration(self.p.span as i64))))
                 .child(label(t, if self.paused { "Pause point" } else { "Now" })),
         );
-        if let Some(end) = self.snap.when
-            && let Some(samples) = self.history.get(&d.key)
+        if let Some(end) = self.view().snap.when
+            && let Some(samples) = self.view().history.get(&d.key)
         {
             let mut stats = Vec::new();
             let mut scale = 1f64;
@@ -1338,12 +1385,17 @@ impl Taskline {
             }
         }
         let mut controls = row().gap_2().flex_wrap();
-        if i == 1 {
+        if i == 1 && !remote {
             controls = controls.child(button(
                 t,
                 cx,
                 "watch",
-                if let Some(end) = self.timeline.until.filter(|_| self.timeline.watching()) {
+                if let Some(end) = self
+                    .local
+                    .timeline
+                    .until
+                    .filter(|_| self.local.timeline.watching())
+                {
                     format!(
                         "Stop recording · {}",
                         duration(end.saturating_duration_since(Instant::now()).as_secs() as i64)
@@ -1351,54 +1403,62 @@ impl Taskline {
                 } else {
                     "Record 10 min".into()
                 },
-                self.timeline.watching(),
+                self.local.timeline.watching(),
                 |s, cx| {
-                    if s.timeline.watching() {
-                        s.timeline.until = None
+                    if s.local.timeline.watching() {
+                        s.local.timeline.until = None
                     } else {
                         s.paused = false;
-                        s.timeline.clear_cursor();
-                        s.timeline.until = Some(Instant::now() + Duration::from_secs(600));
+                        s.view_mut().timeline.clear_cursor();
+                        s.local.timeline.until = Some(Instant::now() + Duration::from_secs(600));
                         s.p.span = 900;
                     }
                     s.update_meter();
                     s.refresh(cx)
                 },
             ));
-            if let Some(end) = self.snap.when
-                && let Some((peak, _, _)) = self
-                    .history
-                    .get(&d.key)
-                    .into_iter()
-                    .flatten()
-                    .filter(|(at, v, _)| {
-                        *v >= 0. && end.duration_since(*at) <= Duration::from_secs(self.p.span)
-                    })
-                    .max_by(|a, b| a.1.total_cmp(&b.1))
-                    .copied()
-            {
-                controls =
-                    controls.child(button(t, cx, "peak", "Inspect peak", false, move |s, _| {
-                        s.inspect(peak)
-                    }))
-            }
+        }
+        if i == 1
+            && let Some(end) = self.view().snap.when
+            && let Some((peak, _, _)) = self
+                .view()
+                .history
+                .get(&d.key)
+                .into_iter()
+                .flatten()
+                .filter(|(at, v, _)| {
+                    *v >= 0. && end.duration_since(*at) <= Duration::from_secs(self.p.span)
+                })
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .copied()
+        {
+            controls = controls.child(button(t, cx, "peak", "Inspect peak", false, move |s, _| {
+                s.inspect(peak)
+            }))
         }
         view = view.child(controls.child(label(
             t,
-            if self.timeline.cursor.is_some() {
+            if self.view().timeline.cursor.is_some() {
                 "← → Step   ·   Space to resume"
             } else {
-                if self.timeline.watching() {
+                if self.local.timeline.watching() {
                     "Recording while hidden · Inspecting ends recording"
                 } else {
                     "Click a point to pause and inspect"
                 }
             },
         )));
-        if let Some(at) = self.timeline.cursor.or(self.timeline.hover)
-            && let Some(frame) = self.timeline.frames.iter().rev().find(|f| f.at == at)
+        if let Some(at) = self.view().timeline.cursor.or(self.view().timeline.hover)
+            && let Some(frame) = self
+                .view()
+                .timeline
+                .frames
+                .iter()
+                .rev()
+                .find(|f| f.at == at)
         {
             let value = self
+                .view()
                 .history
                 .get(&d.key)
                 .and_then(|v| v.iter().rev().find(|v| v.0 == at))
@@ -1434,7 +1494,7 @@ impl Taskline {
                 panel = self.contributors(panel, frame)
             }
             view = view.child(panel);
-            if self.timeline.cursor.is_some() {
+            if self.view().timeline.cursor.is_some() {
                 return view;
             }
         }
@@ -1463,7 +1523,7 @@ impl Taskline {
         }
         if i == 1 {
             view = view.child(section("Logical processors"));
-            for (j, chunk) in self.snap.cores.chunks(4).enumerate() {
+            for (j, chunk) in self.view().snap.cores.chunks(4).enumerate() {
                 let mut line = row().gap_3();
                 for (k, &v) in chunk.iter().enumerate() {
                     line = line.child(
@@ -1491,6 +1551,181 @@ impl Taskline {
             }
         }
         view
+    }
+    fn fleet_row(&self, m: Option<&fleet::Machine>, ix: usize, cx: &mut Cx) -> Stateful<Div> {
+        let t = self.theme;
+        let r = m.map_or(&self.local, |m| &m.readings);
+        let live = m.is_none_or(|m| m.live());
+        let step = m.map_or(self.p.interval as f32, |_| fleet::STEP.as_secs_f32());
+        let name = m.map_or("This Mac", |m| &m.peer.name).to_string();
+        let title = if m.is_none() && !self.fleet.me.is_empty() {
+            self.fleet.me.clone()
+        } else {
+            name
+        };
+        let cpu = r.snap.devices[1].first();
+        let status = match m {
+            Some(m) if !live => m.status(),
+            _ => {
+                let place = if m.is_none() { "This Mac   ·   " } else { "" };
+                let busiest = r.timeline.frames.back().and_then(|f| f.top.first());
+                match busiest {
+                    Some((_, name, cpu)) => format!("{place}{name} {}", percent(*cpu)),
+                    None => format!("{place}{}", cpu.map_or("Reading…", |d| &d.name)),
+                }
+            }
+        };
+        // A minute's average says more about spare capacity than one sample.
+        let recent = cpu.and_then(|d| {
+            let end = r.snap.when?;
+            let values: Vec<_> = r
+                .history
+                .get(&d.key)?
+                .iter()
+                .rev()
+                .take_while(|s| end.duration_since(s.0).as_secs() < 60)
+                .filter(|s| s.1 >= 0.)
+                .map(|s| s.1)
+                .collect();
+            (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
+        });
+        let cores = r.snap.cores.len();
+        let free = match recent.filter(|_| live) {
+            Some(busy) => format!("{:.1} of {cores} cores", (1. - busy / 100.) * cores as f64),
+            None => DASH.into(),
+        };
+        let memory = r.snap.devices[2]
+            .first()
+            .and_then(|d| d.details.iter().find(|(k, _)| k == "Available"))
+            .filter(|_| live)
+            .map_or(DASH.into(), |(_, v)| format!("{v} memory"));
+        let mut line = row()
+            .id(("machine", ix))
+            .tab_index(0)
+            .focus(|v| v.border_2().border_color(rgb(t.ink)))
+            .h(px(76.))
+            .px_3()
+            .gap_4()
+            .rounded(t.radius(10.))
+            .cursor_pointer()
+            .hover(|v| v.bg(rgb(t.hover)))
+            .active(|v| v.opacity(0.7))
+            .child(
+                div()
+                    .size(px(8.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(rgb(if live { t.metrics[2] } else { t.muted })),
+            )
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(strong(title).text_size(px(15.)).truncate())
+                    .child(label(t, status).truncate()),
+            );
+        for i in 1..=3 {
+            let mut cell = col().w(px(92.)).flex_shrink_0().gap_1();
+            let reading = if live { r.snap.reading(i) } else { DASH.into() };
+            cell = cell.child(strong(reading));
+            if let Some(d) = r.snap.devices[i].first() {
+                cell = cell.child(
+                    div()
+                        .h(px(26.))
+                        .when(!live, |v| v.opacity(0.4))
+                        .child(self.trace(r, d, i, false, step)),
+                )
+            }
+            line = line.child(cell)
+        }
+        let machine = m.map(|m| m.peer.name.clone());
+        line.child(
+            col()
+                .w(px(124.))
+                .flex_shrink_0()
+                .child(strong(free))
+                .child(label(t, memory)),
+        )
+        .on_click(cx.listener(move |s, _, w, cx| {
+            s.focus.focus(w);
+            s.open(machine.clone(), 1, cx)
+        }))
+    }
+    fn fleet_page(&self, cx: &mut Cx) -> Div {
+        let t = self.theme;
+        let (shown, others): (Vec<_>, Vec<_>) = self
+            .fleet
+            .machines
+            .iter()
+            .partition(|m| m.answered.is_some() || self.p.fleet.contains(&m.peer.name));
+        let mut heads = row()
+            .px_3()
+            .gap_4()
+            .pl(px(36.))
+            .child(label(t, "Mac").flex_1());
+        for (name, width) in [
+            ("CPU", 92.),
+            ("Memory", 92.),
+            ("GPU", 92.),
+            ("Spare · 1 min avg", 124.),
+        ] {
+            heads = heads.child(label(t, name).w(px(width)).flex_shrink_0())
+        }
+        let mut view = col()
+            .px_5()
+            .pb_5()
+            .gap_2()
+            .child(heads)
+            .child(self.fleet_row(None, 0, cx));
+        for (j, m) in shown.iter().enumerate() {
+            view = view.child(self.fleet_row(Some(m), j + 1, cx))
+        }
+        let mut notes = col().mt_3().gap_3();
+        if !self.fleet.problem.is_empty() {
+            notes = notes.child(label(t, self.fleet.problem.clone()).text_color(rgb(t.red)))
+        }
+        if !self.p.share {
+            notes = notes.child(
+                row()
+                    .gap_3()
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(strong("Your other Macs can’t see this one"))
+                            .child(label(t, SHARE_NOTE)),
+                    )
+                    .child(button(
+                        t,
+                        cx,
+                        "share-now",
+                        "Share This Mac",
+                        true,
+                        |s, _| {
+                            s.p.share = true;
+                            s.save()
+                        },
+                    )),
+            )
+        }
+        let waiting: Vec<_> = others
+            .iter()
+            .filter(|m| m.peer.online)
+            .map(|m| match m.state {
+                fleet::State::Closed | fleet::State::Waiting => m.peer.name.clone(),
+                _ => format!("{} ({})", m.peer.name, m.status().to_lowercase()),
+            })
+            .collect();
+        if !waiting.is_empty() {
+            notes = notes.child(label(
+                t,
+                format!(
+                    "Not sharing: {}. To add a Mac, open Taskline there and turn on sharing in Settings.",
+                    waiting.join(", ")
+                ),
+            ))
+        }
+        view.child(notes)
     }
     fn appearance_picker(&self, cx: &mut Cx) -> Div {
         let t = self.theme;
@@ -1615,6 +1850,10 @@ impl Taskline {
                 s.message = "Shortcut unavailable. Check other apps.".into()
             }
         });
+        let share = toggle(t, cx, "share", self.p.share, |s, _| {
+            s.p.share = !s.p.share;
+            s.save()
+        });
         let defaults = button(t, cx, "defaults", "Reset columns", false, |s, _| {
             s.reset_columns()
         });
@@ -1669,6 +1908,20 @@ impl Taskline {
                     .child(strong("Global shortcut   ⇧⌘T"))
                     .child(shortcut),
             )
+            .child(
+                row()
+                    .justify_between()
+                    .child(strong("Share with my Tailscale devices"))
+                    .child(share),
+            )
+            .child(label(
+                t,
+                if self.p.share {
+                    fleet::status()
+                } else {
+                    SHARE_NOTE.into()
+                },
+            ))
             .child(
                 row()
                     .mt_3()
@@ -1907,7 +2160,7 @@ impl Taskline {
                 ),
                 Confirm::Reset => (
                     "Reset settings",
-                    "Restore the default appearance, columns, sampling interval, filters and shortcut?".into(),
+                    "Restore the default appearance, columns, sampling interval, filters and shortcut, and stop sharing this Mac?".into(),
                 ),
             };
             panel = panel
@@ -2032,12 +2285,16 @@ impl Render for Taskline {
             )
         }
         content = match self.page {
-            0 if self.timeline.cursor.is_some() => {
-                let frame = self
-                    .timeline
-                    .frames
-                    .iter()
-                    .find(|f| Some(f.at) == self.timeline.cursor);
+            0 if self.replaying() => {
+                let frame = self.view().timeline.frames.iter().rev().find(|f| {
+                    let cursor = self.view().timeline.cursor;
+                    cursor.is_none() || Some(f.at) == cursor
+                });
+                let hint = if self.remote().is_some() {
+                    "The five busiest processes   ·   ← → Step through history   ·   Open Taskline on that Mac to manage them"
+                } else {
+                    "Read-only sample   ·   ← → Step through history   ·   Resume for all processes"
+                };
                 let mut panel = col().px_5().gap_3();
                 if let Some(frame) = frame {
                     panel = self.contributors(
@@ -2048,7 +2305,7 @@ impl Render for Taskline {
                         frame,
                     )
                 }
-                content.child(panel.child(label(t,"Read-only sample   ·   ← → Step through history   ·   Resume for all processes")))
+                content.child(panel.child(label(t, hint)))
             }
             0 => content.child(self.processes(w, cx)),
             7 | 8 => content.child(self.management(cx)),
@@ -2059,6 +2316,8 @@ impl Render for Taskline {
                     .overflow_y_scroll()
                     .child(if self.page == 9 {
                         self.settings(cx)
+                    } else if self.page == FLEET {
+                        self.fleet_page(cx)
                     } else {
                         self.performance(cx)
                     }),

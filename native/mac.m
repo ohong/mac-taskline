@@ -852,6 +852,11 @@ static void hardware(Buf *out, BOOL volumes, BOOL clients) {
         }
         buf_putc(out, '\n');
       } else {
+        // Desktop Macs publish this service without a battery.
+        if ([property(obj, @"BatteryInstalled") isEqual:@NO]) {
+          IOObjectRelease(obj);
+          continue;
+        }
         NSDictionary *battery = property(obj, @"BatteryData");
         NSNumber *cur = property(obj, @"CurrentCapacity");
         NSNumber *cyc = property(obj, @"CycleCount");
@@ -962,6 +967,9 @@ void install_menu(void) {
          @"Battery", @"Startup", @"Services", @"Settings…", @"Quit Taskline"
        ]) {
     if (idx == 1) {
+      NSMenuItem *fleet = [quick addItemWithTitle:@"Fleet" action:@selector(choose:) keyEquivalent:@""];
+      fleet.target = delegate;
+      fleet.tag = 10;
       [quick addItem:NSMenuItem.separatorItem];
       NSMenuItem *heading = [quick addItemWithTitle:@"Top apps by CPU" action:nil keyEquivalent:@""];
       heading.enabled = NO;
@@ -979,7 +987,8 @@ void install_menu(void) {
                                         action:@selector(choose:)
                                  keyEquivalent:@""];
     item.target = delegate;
-    item.tag = idx++;
+    item.tag = idx == 10 ? 11 : idx;
+    idx++;
   }
   status.menu = quick;
   EventTypeSpec type = {kEventClassKeyboard, kEventHotKeyPressed};
@@ -1069,6 +1078,38 @@ void *symbol_png(const char *name, int tint, size_t *len) {
   return render_png([NSImage imageWithSystemSymbolName:@(name)
                               accessibilityDescription:nil],
                     tint, len);
+}
+// One line per device: name, addresses, OS, online. This Mac comes first, then
+// untagged devices with the same owner. Empty unless Tailscale is running.
+char *tailnet_peers(const void *json, size_t len) {
+  @autoreleasepool {
+    NSDictionary *root =
+        [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:json length:len]
+                                        options:0
+                                          error:nil];
+    if (![root isKindOfClass:NSDictionary.class] ||
+        ![root[@"BackendState"] isEqual:@"Running"])
+      return strdup("");
+    NSDictionary *me = root[@"Self"];
+    NSMutableArray *nodes = [NSMutableArray arrayWithObject:me ?: @{}];
+    if ([root[@"Peer"] isKindOfClass:NSDictionary.class])
+      [nodes addObjectsFromArray:[root[@"Peer"] allValues]];
+    NSMutableString *out = [NSMutableString new];
+    for (NSDictionary *node in nodes) {
+      BOOL tagged = [node[@"Tags"] isKindOfClass:NSArray.class] && [node[@"Tags"] count];
+      if (node != me && (tagged || [node[@"ShareeNode"] isEqual:@YES] || !me[@"UserID"] ||
+                         ![node[@"UserID"] isEqual:me[@"UserID"]]))
+        continue;
+      if (![node[@"TailscaleIPs"] isKindOfClass:NSArray.class] ||
+          ![node[@"DNSName"] isKindOfClass:NSString.class])
+        continue;
+      [out appendFormat:@"%@\t%@\t%@\t%d\n",
+                        clean([node[@"DNSName"] componentsSeparatedByString:@"."][0]),
+                        [node[@"TailscaleIPs"] componentsJoinedByString:@","],
+                        clean(node[@"OS"]), [node[@"Online"] isEqual:@YES]];
+    }
+    return strdup(out.UTF8String);
+  }
 }
 char *load_prefs(void) {
   return strdup(

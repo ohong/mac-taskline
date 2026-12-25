@@ -1,3 +1,4 @@
+mod fleet;
 mod mac;
 mod manage;
 mod model;
@@ -37,7 +38,8 @@ async fn next_event() -> i32 {
 }
 // Text for the next FIND event. Links can only open a page or filter the table.
 static FIND_TEXT: Mutex<String> = Mutex::new(String::new());
-const FIND: i32 = 11;
+const QUIT: i32 = 11;
+const FIND: i32 = 12;
 fn page_named(name: &str) -> Option<usize> {
     let name = if name.eq_ignore_ascii_case("ram") {
         "memory"
@@ -86,12 +88,13 @@ struct Taskline {
     quick: bool,
     busy: bool,
     pending: bool,
-    snap: Arc<Snapshot>,
+    local: timeline::Readings,
+    fleet: fleet::Fleet,
+    /// The other Mac on screen, or None for this one.
+    machine: Option<String>,
     live: Arc<Snapshot>,
     top_apps: Vec<Id>,
     reveal: Option<Id>,
-    timeline: timeline::Timeline,
-    history: History,
     rows: Vec<Process>,
     expanded: HashSet<Id>,
     selected: Option<(Id, bool)>,
@@ -136,6 +139,7 @@ impl Taskline {
             loop {
                 let Ok(delay) = this.update(cx, |s, cx| {
                     s.refresh(cx);
+                    s.poll(cx);
                     s.p.interval
                 }) else {
                     break;
@@ -157,16 +161,17 @@ impl Taskline {
                                 s.quick = true;
                                 s.refresh(cx)
                             }
-                            10 => cx.quit(),
-                            0..=9 | FIND | 20..=22 => {
+                            QUIT => cx.quit(),
+                            0..=10 | FIND | 20..=22 => {
                                 unsafe { mac::show_main_window() };
                                 cx.activate(true);
                                 w.activate_window();
                                 s.focus.focus(w);
                                 if page >= 20 && s.confirm.is_none() {
                                     s.reveal = s.top_apps.get(page as usize - 20).copied();
+                                    s.watch(None);
                                     s.paused = false;
-                                    s.timeline.clear_cursor();
+                                    s.local.timeline.clear_cursor();
                                     s.space = false;
                                     s.p.apps = true;
                                     s.goto(0, cx)
@@ -189,6 +194,7 @@ impl Taskline {
         .detach();
         let theme = ui::Theme::resolve(p.appearance);
         theme.apply();
+        fleet::share(p.share);
         Self {
             focus,
             theme,
@@ -200,12 +206,12 @@ impl Taskline {
             quick: false,
             busy: false,
             pending: false,
-            snap: Default::default(),
+            local: Default::default(),
+            fleet: Default::default(),
+            machine: None,
             live: Default::default(),
             top_apps: vec![],
             reveal: None,
-            timeline: Default::default(),
-            history: Default::default(),
             rows: vec![],
             expanded: Default::default(),
             selected: None,
@@ -240,7 +246,7 @@ impl Taskline {
         };
         mac::reading(
             18,
-            if self.timeline.watching() {
+            if self.local.timeline.watching() {
                 if value.is_empty() {
                     "● REC".into()
                 } else {
@@ -256,8 +262,8 @@ impl Taskline {
         if visible && self.update_theme() {
             cx.notify();
         }
-        let watching = self.timeline.watching();
-        if !watching && self.timeline.until.take().is_some() {
+        let watching = self.local.timeline.watching();
+        if !watching && self.local.timeline.until.take().is_some() {
             self.update_meter();
             cx.notify();
         }
@@ -272,7 +278,7 @@ impl Taskline {
         self.busy = true;
         let page = if visible && active { self.page } else { 1 };
         let quick = self.quick;
-        let processes = page == 0 || quick || (active && (page == 1 || watching));
+        let processes = page == 0 || quick || (active && (matches!(page, 1 | FLEET) || watching));
         let old = self.live.clone();
         let p = self.p.clone();
         let task = cx.background_spawn(async move {
@@ -343,21 +349,21 @@ impl Taskline {
                     && (if visible {
                         s.page == page
                     } else {
-                        s.timeline.watching()
+                        s.local.timeline.watching()
                     })
                 {
-                    s.timeline.record(snap);
-                    snap.record(&mut s.history);
-                    if (1..=6).contains(&page) {
-                        let key = s.snap.devices[page].get(s.device).map(|d| &d.key);
+                    s.local.timeline.record(snap);
+                    snap.record(&mut s.local.history);
+                    if (1..=6).contains(&page) && s.machine.is_none() {
+                        let key = s.local.snap.devices[page].get(s.device).map(|d| &d.key);
                         s.device = snap.devices[page]
                             .iter()
                             .position(|d| Some(&d.key) == key)
                             .unwrap_or(0);
                     }
-                    s.snap = snap.clone();
-                    if page == 0 {
-                        let live: HashSet<_> = s.snap.tasks.iter().map(|a| a.id).collect();
+                    s.local.snap = snap.clone();
+                    if page == 0 && s.machine.is_none() {
+                        let live: HashSet<_> = s.local.snap.tasks.iter().map(|a| a.id).collect();
                         s.icons.retain(|id, _| live.contains(id));
                         s.expanded.retain(|id| live.contains(id));
                         if let Some(id) = s.reveal.take() {
@@ -385,7 +391,7 @@ impl Taskline {
     }
     fn rebuild(&mut self) {
         self.rows = rows(
-            &self.snap.tasks,
+            &self.local.snap.tasks,
             &self.p,
             &self.query,
             self.space,
@@ -396,7 +402,7 @@ impl Taskline {
             self.menu = None;
         }
         if let Some(Confirm::Signal(a, _)) = &self.confirm
-            && !self.snap.tasks.iter().any(|b| b.id == a.id)
+            && !self.local.snap.tasks.iter().any(|b| b.id == a.id)
         {
             self.confirm = None;
             self.message = "The process exited or changed.".into();
@@ -412,6 +418,13 @@ impl Taskline {
             return;
         }
         self.drag = None;
+        if matches!(i, 7 | 8 | FLEET) {
+            self.watch(None)
+        }
+        if i == FLEET {
+            self.paused = false;
+            self.local.timeline.clear_cursor()
+        }
         if i == 9 && self.page != 9 {
             self.previous = self.page
         }
@@ -425,7 +438,7 @@ impl Taskline {
         self.chooser = None;
         self.filtered = false;
         self.message.clear();
-        self.timeline.hover = None;
+        self.view_mut().timeline.hover = None;
         self.scroll = Default::default();
         if matches!(i, 7 | 8) {
             self.load(None, cx)
@@ -433,20 +446,26 @@ impl Taskline {
         if i != 0 {
             self.reveal = None
         }
-        if i == 0 && self.timeline.cursor.is_none() {
+        if i == 0 && !self.replaying() {
             self.rebuild()
         } else {
             self.rows.clear();
             self.selected = None;
         }
         self.refresh(cx);
+        self.poll(cx);
         cx.notify();
+    }
+    /// Processes shows recorded rows, either from the past or from another Mac.
+    fn replaying(&self) -> bool {
+        self.machine.is_some() || self.view().timeline.cursor.is_some()
     }
     fn find(&mut self, text: String, cx: &mut Context<Self>) {
         if self.confirm.is_some() {
             return;
         }
-        if self.timeline.cursor.is_some() {
+        self.watch(None);
+        if self.view().timeline.cursor.is_some() {
             self.pause(cx)
         }
         self.goto(0, cx);
@@ -538,10 +557,11 @@ impl Taskline {
         .detach();
     }
     fn save(&mut self) {
+        fleet::share(self.p.share);
         self.update_theme();
         self.update_meter();
         mac::save(self.p.encode());
-        if self.page == 0 {
+        if self.page == 0 && !self.replaying() {
             self.rebuild()
         }
     }
@@ -600,14 +620,15 @@ impl Taskline {
     }
     fn pause(&mut self, cx: &mut Context<Self>) {
         self.paused = !self.paused;
-        self.timeline.until = None;
+        self.local.timeline.until = None;
         self.update_meter();
         if !self.paused {
-            self.timeline.clear_cursor();
-            if self.page == 0 {
+            self.view_mut().timeline.clear_cursor();
+            if self.page == 0 && !self.replaying() {
                 self.rebuild()
             }
-            self.refresh(cx)
+            self.refresh(cx);
+            self.poll(cx)
         }
     }
     fn selected_text(&self) -> std::ops::Range<usize> {
@@ -707,8 +728,13 @@ impl Taskline {
                 }
             } else if self.selected.is_some() {
                 self.selected = None
-            } else if self.page != 0 {
-                self.goto(if self.page == 9 { self.previous } else { 0 }, cx)
+            } else if self.page != 0 || self.machine.is_some() {
+                let back = match self.page {
+                    9 => self.previous,
+                    _ if self.machine.is_some() => FLEET,
+                    _ => 0,
+                };
+                self.goto(back, cx)
             } else {
                 cx.hide()
             }
@@ -770,7 +796,8 @@ impl Taskline {
                     if !matches!(self.page, 0 | 7 | 8) {
                         self.goto(0, cx)
                     }
-                    if self.page == 0 && self.timeline.cursor.is_some() {
+                    self.watch(None);
+                    if self.page == 0 && self.view().timeline.cursor.is_some() {
                         self.pause(cx)
                     }
                     self.searching = true;
@@ -780,9 +807,11 @@ impl Taskline {
                     if matches!(self.page, 7 | 8) {
                         self.load(None, cx)
                     } else {
-                        self.refresh(cx)
+                        self.refresh(cx);
+                        self.poll(cx)
                     }
                 }
+                "0" => self.goto(FLEET, cx),
                 "v" if self.searching => {
                     if let Some(t) = cx.read_from_clipboard().and_then(|i| i.text()) {
                         self.edit_search(&t)
@@ -796,10 +825,10 @@ impl Taskline {
             }
             return;
         }
-        if (1..=6).contains(&self.page) || (self.page == 0 && self.timeline.cursor.is_some()) {
+        if (1..=6).contains(&self.page) || (self.page == 0 && self.replaying()) {
             match key {
                 "left" | "right" => {
-                    if let Some(at) = self.timeline.step(key == "right", self.p.span) {
+                    if let Some(at) = self.view().timeline.step(key == "right", self.p.span) {
                         self.inspect(at)
                     }
                 }

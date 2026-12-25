@@ -1,6 +1,17 @@
-use super::{Id, Process, Snapshot, Taskline, mac};
-use std::time::Instant;
-use std::{collections::VecDeque, time::Duration};
+use super::{History, Id, Process, Snapshot, Taskline, mac};
+use std::{
+    collections::VecDeque,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// Everything the performance pages draw for one Mac.
+#[derive(Default)]
+pub struct Readings {
+    pub snap: Arc<Snapshot>,
+    pub history: History,
+    pub timeline: Timeline,
+}
 
 #[derive(Default)]
 pub struct Timeline {
@@ -13,6 +24,20 @@ pub struct Frame {
     pub at: Instant,
     pub clock: String,
     pub top: Vec<(Id, String, f64)>,
+}
+pub fn busiest(snap: &Snapshot) -> Vec<(Id, String, f64)> {
+    let mut tasks: Vec<_> = snap.tasks.iter().filter(|p| p.values[0] >= 0.).collect();
+    let cmp =
+        |a: &&Process, b: &&Process| b.values[0].total_cmp(&a.values[0]).then(a.id.cmp(&b.id));
+    if tasks.len() > 5 {
+        tasks.select_nth_unstable_by(5, cmp);
+        tasks.truncate(5)
+    }
+    tasks.sort_unstable_by(cmp);
+    tasks
+        .into_iter()
+        .map(|p| (p.id, p.name.clone(), p.values[0]))
+        .collect()
 }
 impl Timeline {
     pub fn watching(&self) -> bool {
@@ -32,25 +57,13 @@ impl Timeline {
         {
             self.frames.pop_front();
         }
-        let mut tasks: Vec<_> = snap.tasks.iter().filter(|p| p.values[0] >= 0.).collect();
-        let cmp =
-            |a: &&Process, b: &&Process| b.values[0].total_cmp(&a.values[0]).then(a.id.cmp(&b.id));
-        if tasks.len() > 5 {
-            tasks.select_nth_unstable_by(5, cmp);
-            tasks.truncate(5)
-        }
-        tasks.sort_unstable_by(cmp);
-        let top = tasks
-            .into_iter()
-            .map(|p| (p.id, p.name.clone(), p.values[0]))
-            .collect();
         self.frames.push_back(Frame {
             at,
             clock: mac::clock(),
-            top,
+            top: busiest(snap),
         })
     }
-    pub fn step(&mut self, right: bool, span: u64) -> Option<Instant> {
+    pub fn step(&self, right: bool, span: u64) -> Option<Instant> {
         let end = self.frames.back()?.at;
         let cur = self.cursor.or(self.hover).unwrap_or(end);
         let dst = if right {
@@ -66,9 +79,10 @@ impl Timeline {
 }
 impl Taskline {
     pub fn inspect(&mut self, at: Instant) {
-        self.timeline.until = None;
-        self.timeline.cursor = Some(at);
-        self.timeline.hover = None;
+        self.local.timeline.until = None;
+        let timeline = &mut self.view_mut().timeline;
+        timeline.cursor = Some(at);
+        timeline.hover = None;
         self.paused = true;
         self.update_meter()
     }

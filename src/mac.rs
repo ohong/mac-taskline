@@ -15,6 +15,7 @@ unsafe extern "C" {
     pub fn hotkey(enable: i32) -> i32;
     pub fn visible() -> i32;
     fn set_reading(index: i32, str: *const c_char);
+    fn tailnet_peers(json: *const u8, len: usize) -> *mut c_char;
     fn load_prefs() -> *mut c_char;
     fn store_prefs(prefs: *const c_char);
     pub fn display_options() -> i32;
@@ -49,6 +50,27 @@ pub fn sample(processes: bool, commands: bool, gpu: bool, volumes: bool) -> Stri
         String::from_utf8(bytes)
             .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
     }
+}
+pub fn tailnet(json: &[u8]) -> String {
+    unsafe { take(tailnet_peers(json.as_ptr(), json.len())) }
+}
+pub fn readable(fd: i32, timeout: std::time::Duration) -> bool {
+    #[repr(C)]
+    struct PollFd {
+        fd: i32,
+        events: i16,
+        revents: i16,
+    }
+    unsafe extern "C" {
+        fn poll(fds: *mut PollFd, count: u32, timeout: i32) -> i32;
+    }
+    const POLLIN: i16 = 1;
+    let mut p = PollFd {
+        fd,
+        events: POLLIN,
+        revents: 0,
+    };
+    unsafe { poll(&mut p, 1, timeout.as_millis() as i32 + 1) > 0 }
 }
 pub fn prefs() -> String {
     unsafe { take(load_prefs()) }

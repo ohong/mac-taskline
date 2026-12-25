@@ -27,6 +27,25 @@ Choose **Record 10 min** on CPU before reproducing a slowdown. The menu bar show
 
 </details>
 
+## Fleet
+
+See every Mac you own in one window, over the [Tailscale](https://tailscale.com/) network you already run. There is no server or extra account.
+
+1. Install Taskline on each Mac and sign in to Tailscale as the same user.
+2. On each Mac, turn on **Settings → Share with my Tailscale devices**.
+3. Open **Fleet** or press ⌘0.
+
+Each row shows CPU, memory and GPU use, the busiest process, cores left idle over the last minute and available memory. Select a Mac to open its performance pages. **Inspect peak** and the history controls work there too, covering up to 15 minutes from before you opened Fleet. Processes lists the five busiest on that Mac. Ending tasks, startup items and services stay local to each Mac.
+
+Sharing is off by default. While it is on:
+
+- Other devices owned by your Tailscale user can read hardware counters and the name, PID and CPU use of the five busiest processes. Command lines, window titles and process owners are never sent.
+- Taskline listens only on this Mac’s Tailscale address, TCP port 8275. Other users, tagged devices and devices shared into your tailnet get no answer. If you use restrictive access rules, allow that port between your devices.
+- Turning it off applies immediately. A device you remove from Tailscale loses access within about 35 seconds.
+- Taskline samples every 2 seconds while hidden. History stays in memory and starts over when Taskline relaunches.
+
+A sleeping, disconnected or signed-out Mac stays listed with the age of its last reading. Taskline must be running in a signed-in session to answer, so add it to your login items on a Mac you leave unattended.
+
 ## Appearance
 
 Open **Settings** with **⌘,** and choose **System**, **Light**, **Dark** or **Omarchy**. System follows your Mac. The first three use an AppKit Liquid Glass sidebar when built with the macOS 26 SDK or later and run on macOS 26 or later. Older systems, Reduce Transparency and Increase Contrast use a solid sidebar. The process table always stays opaque.
@@ -55,10 +74,11 @@ Right-click a row to switch apps, copy its PID or see available actions. Select 
 | Delete | Request termination |
 | Esc | Cancel, clear search, go back or hide |
 | ⌘1 through ⌘9 | Open Processes through Services |
+| ⌘0 | Fleet |
 | ⌘, | Settings |
 | ⇧⌘T | Show Processes globally when enabled in Settings |
 
-Launchers can open a page with `open taskline://cpu`. Supported destinations are `processes`, `cpu`, `memory`, `gpu`, `disk`, `network`, `battery`, `startup`, `services` and `settings`. Any other text filters Processes, for example `open taskline://firefox`. On a fresh launch, a positional argument also accepts a page or search, for example `/Applications/Taskline.app/Contents/MacOS/Taskline Safari`.
+Launchers can open a page with `open taskline://cpu`. Supported destinations are `processes`, `cpu`, `memory`, `gpu`, `disk`, `network`, `battery`, `startup`, `services`, `settings` and `fleet`. Any other text filters Processes, for example `open taskline://firefox`. On a fresh launch, a positional argument also accepts a page or search, for example `/Applications/Taskline.app/Contents/MacOS/Taskline Safari`.
 
 ## Startup and services
 
@@ -75,7 +95,7 @@ Launchers can open a page with `open taskline://cpu`. Supported destinations are
 - Network totals use active Ethernet and Wi-Fi interfaces. The optional process columns sample `nettop` byte counters. They can include local traffic and exclude short-lived connections. A dash means no measurement or no prior sample for a rate.
 - GPU data depends on driver counters. The optional process column estimates activity from changes in accumulated client GPU time. Apple silicon uses unified memory. Taskline does not infer per-process VRAM, GPU thermals or clock speeds from unrelated counters. Battery appears only when the driver exposes it.
 - Spaces are approximated with visible windows. macOS may withhold titles and protected process details. Taskline activates the owning application. Detached workers, hidden windows and windows on other desktops may not be attributable.
-- Measurements stay local. Taskline has no analytics or account. Preferences live in the `com.github.ohong.mac-taskline` defaults domain. The screenshots on this page and the website use sample data.
+- Measurements stay on your Mac unless you turn on sharing, which answers only your own Tailscale devices. Taskline has no analytics or account. Preferences live in the `com.github.ohong.mac-taskline` defaults domain. The screenshots on this page and the website use sample data.
 
 ## Build from source
 

@@ -5,7 +5,8 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub const PAGES: [&str; 10] = [
+pub const FLEET: usize = 10;
+pub const PAGES: [&str; 11] = [
     "Processes",
     "CPU",
     "Memory",
@@ -16,6 +17,7 @@ pub const PAGES: [&str; 10] = [
     "Startup",
     "Services",
     "Settings",
+    "Fleet",
 ];
 pub const FIELDS: [&str; 16] = [
     "CPU",
@@ -129,6 +131,9 @@ pub struct Prefs {
     pub mine: bool,
     pub icons: bool,
     pub shortcut: bool,
+    pub share: bool,
+    /// Macs that have answered before, so they stay listed while offline.
+    pub fleet: Vec<String>,
     pub meter: usize,
     pub interval: u64,
     pub span: u64,
@@ -147,6 +152,8 @@ impl Default for Prefs {
             mine: false,
             icons: true,
             shortcut: false,
+            share: false,
+            fleet: vec![],
             meter: 0,
             interval: 2,
             span: 60,
@@ -189,6 +196,14 @@ impl Prefs {
                 "apps" => p.apps = v == "true",
                 "icons" => p.icons = v == "true",
                 "shortcut" => p.shortcut = v == "true",
+                "share" => p.share = v == "true",
+                "fleet" => {
+                    p.fleet = v
+                        .split(',')
+                        .filter(|s| !s.is_empty())
+                        .map(Into::into)
+                        .collect()
+                }
                 "meter" if n <= 2 => p.meter = n,
                 "interval" if [1, 2, 5].contains(&n) => p.interval = n as u64,
                 "span" if [30, 60, 300, 900].contains(&n) => p.span = n as u64,
@@ -211,7 +226,7 @@ impl Prefs {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "columns={cols}\nwidths={widths}\nsort={}\ndesc={}\napps={}\nmine={}\nicons={}\nshortcut={}\ninterval={}\nspan={}\nappearance={}\nmeter={}",
+            "columns={cols}\nwidths={widths}\nsort={}\ndesc={}\napps={}\nmine={}\nicons={}\nshortcut={}\ninterval={}\nspan={}\nappearance={}\nmeter={}\nshare={}\nfleet={}",
             self.sort,
             self.desc,
             self.apps,
@@ -221,7 +236,9 @@ impl Prefs {
             self.interval,
             self.span,
             self.appearance.name(),
-            self.meter
+            self.meter,
+            self.share,
+            self.fleet.join(",")
         )
     }
     pub fn network(&self) -> bool {
@@ -932,11 +949,13 @@ mod tests {
     #[test]
     fn user_settings_round_trip_and_reject_invalid_columns() {
         let p = Prefs::parse(
-            "columns=0,1,1,16,15,6,4\nsort=15\nwidths=4,80000\ninterval=0\nspan=300\napps=true\nmeter=2",
+            "columns=0,1,1,16,15,6,4\nsort=15\nwidths=4,80000\ninterval=0\nspan=300\napps=true\nmeter=2\nshare=true\nfleet=mini,mallory",
         );
         assert_eq!(p.cols, [0, 1, 6, 4]);
         assert_eq!(p.interval, 2);
         assert_eq!(p.meter, 2);
+        assert!(p.share && !Prefs::default().share);
+        assert_eq!(p.fleet, ["mini", "mallory"]);
         assert_eq!(p.widths[..2], [64, 1600]);
         assert_eq!(p.encode(), Prefs::parse(&p.encode()).encode())
     }

@@ -1,12 +1,12 @@
 use gpui::{Image, ImageFormat};
 use std::{
-    ffi::{CStr, CString, c_char},
+    ffi::{CStr, CString, c_char, c_void},
     sync::Arc,
 };
 
 unsafe extern "C" {
     fn sample_mac_len(processes: i32, options: i32, volumes: i32, len: *mut usize) -> *mut u8;
-    fn free(p: *mut c_char);
+    fn free(p: *mut c_void);
     pub fn getuid() -> u32;
     pub fn signal_task(pid: i32, start: i64, force: i32) -> i32;
     pub fn activate_pid(pid: i32) -> i32;
@@ -30,7 +30,7 @@ unsafe fn take(p: *mut c_char) -> String {
     assert!(!p.is_null());
     unsafe {
         let s = CStr::from_ptr(p).to_string_lossy().into_owned();
-        free(p);
+        free(p.cast());
         s
     }
 }

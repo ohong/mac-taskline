@@ -160,6 +160,8 @@ fn button(
 ) -> Stateful<Div> {
     row()
         .id(id)
+        .tab_index(0)
+        .focus(|v| v.border_2().border_color(rgb(t.ink)))
         .flex_shrink_0()
         .h(px(28.))
         .px_3()
@@ -184,7 +186,8 @@ fn button(
         .when(!active, |v| v.hover(|d| d.bg(rgb(t.hover))))
         .active(|d| d.opacity(0.68))
         .child(text.into())
-        .on_click(cx.listener(move |s, _, _, cx| {
+        .on_click(cx.listener(move |s, _, w, cx| {
+            s.focus.focus(w);
             click(s, cx);
             cx.notify()
         }))
@@ -201,6 +204,8 @@ fn toggle(
     }
     row()
         .id(id)
+        .tab_index(0)
+        .focus(|v| v.border_2().border_color(rgb(t.ink)))
         .w(px(36.))
         .h(px(21.))
         .rounded_full()
@@ -222,15 +227,43 @@ fn toggle(
                 .shadow_sm()
                 .bg(rgb(0xffffff)),
         )
-        .on_click(cx.listener(move |s, _, _, cx| {
+        .on_click(cx.listener(move |s, _, w, cx| {
+            s.focus.focus(w);
             click(s, cx);
             cx.notify()
         }))
 }
+fn meter(t: Theme, m: &Meter, color: u32) -> Div {
+    col()
+        .gap_1()
+        .py_2()
+        .child(
+            row()
+                .gap_3()
+                .child(strong(m.label.clone()).flex_1().truncate())
+                .child(label(t, m.detail.clone()).flex_shrink_0()),
+        )
+        .child(
+            div().h(px(5.)).rounded_full().bg(rgb(t.border)).child(
+                div()
+                    .rounded_full()
+                    .h_full()
+                    .w(relative(m.fraction))
+                    .bg(rgb(color)),
+            ),
+        )
+}
 fn section(s: &'static str) -> Div {
     strong(s).mt_4().mb_2().text_size(px(14.))
 }
-fn chart(t: Theme, samples: Vec<(f32, f32, f32)>, color: u32, big: bool) -> impl IntoElement {
+fn chart(
+    t: Theme,
+    samples: Vec<(f32, f32, f32)>,
+    color: u32,
+    big: bool,
+    cursor: Option<f32>,
+    gap: f32,
+) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -245,6 +278,12 @@ fn chart(t: Theme, samples: Vec<(f32, f32, f32)>, color: u32, big: bool) -> impl
                     ));
                 }
             }
+            if let Some(x) = cursor {
+                window.paint_quad(fill(
+                    Bounds::new(at(x, 1.), size(px(1.), px(h))),
+                    rgb(t.accent),
+                ));
+            }
             for second in [false, true] {
                 let points: Vec<_> = samples
                     .iter()
@@ -253,34 +292,36 @@ fn chart(t: Theme, samples: Vec<(f32, f32, f32)>, color: u32, big: bool) -> impl
                         (v >= 0.).then(|| at(x, v.clamp(0., 1.)))
                     })
                     .collect();
-                if points.len() < 2 {
-                    continue;
-                }
-                let tint = if second {
-                    if color == t.metrics[4] {
-                        t.metrics[1]
-                    } else {
-                        t.metrics[4]
+                for points in points.chunk_by(|a, b| f32::from(b.x - a.x) <= gap * w) {
+                    if points.len() < 2 {
+                        continue;
                     }
-                } else {
-                    color
-                };
-                let mut area = PathBuilder::fill();
-                let mut line = PathBuilder::stroke(px(if big { 2. } else { 1.5 }));
-                line.move_to(points[0]);
-                area.move_to(point(points[0].x, at(0., 0.).y));
-                area.line_to(points[0]);
-                for &p in &points[1..] {
-                    line.line_to(p);
-                    area.line_to(p)
-                }
-                area.line_to(point(points.last().unwrap().x, at(0., 0.).y));
-                area.close();
-                if let Ok(path) = area.build() {
-                    window.paint_path(path, rgba((tint << 8) | 0x20))
-                }
-                if let Ok(path) = line.build() {
-                    window.paint_path(path, rgb(tint))
+                    let tint = if second {
+                        if color == t.metrics[4] {
+                            t.metrics[1]
+                        } else {
+                            t.metrics[4]
+                        }
+                    } else {
+                        color
+                    };
+                    let mut area = PathBuilder::fill();
+                    let mut line = PathBuilder::stroke(px(if big { 2. } else { 1.5 }));
+                    line.move_to(points[0]);
+                    area.move_to(point(points[0].x, at(0., 0.).y));
+                    area.line_to(points[0]);
+                    for &p in &points[1..] {
+                        line.line_to(p);
+                        area.line_to(p)
+                    }
+                    area.line_to(point(points.last().unwrap().x, at(0., 0.).y));
+                    area.close();
+                    if let Ok(path) = area.build() {
+                        window.paint_path(path, rgba((tint << 8) | 0x20))
+                    }
+                    if let Ok(path) = line.build() {
+                        window.paint_path(path, rgb(tint))
+                    }
                 }
             }
         },
@@ -337,6 +378,13 @@ impl Taskline {
                 .collect(),
             t.metrics[i],
             big,
+            self.timeline
+                .cursor
+                .or(self.timeline.hover)
+                .filter(|_| big)
+                .map(|at| 1. - now.duration_since(at).as_secs_f32() / span)
+                .filter(|x| *x >= 0.),
+            (self.p.interval as f32 + 0.8) / span,
         )
     }
     fn nav(&mut self, cx: &mut Cx) -> Div {
@@ -388,6 +436,8 @@ impl Taskline {
             };
             let mut b = row()
                 .id(("nav", i))
+                .tab_index(0)
+                .focus(|v| v.border_2().border_color(rgb(t.ink)))
                 .px_2()
                 .when(t.classic(), |v| {
                     v.border_l_2().border_color(rgb(if i == self.page {
@@ -413,14 +463,22 @@ impl Taskline {
                 .when(i != self.page, |v| v.hover(|d| d.bg(rgb(t.hover))))
                 .active(|v| v.opacity(0.7))
                 .child(self.symbol(SYMBOLS[i], color))
-                .on_click(cx.listener(move |s, _, _, cx| s.goto(i, cx)));
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    s.focus.focus(w);
+                    s.goto(i, cx)
+                }));
             if metric {
-                b = b.child(
-                    col()
-                        .flex_1()
-                        .child(strong(name))
-                        .child(label(t, self.snap.reading(i))),
-                );
+                let reading = if let Some(time) = self.timeline.cursor {
+                    self.snap.devices[i]
+                        .first()
+                        .and_then(|d| self.history.get(&d.key))
+                        .and_then(|samples| samples.iter().rev().find(|v| v.0 == time))
+                        .map(|(_, a, b)| Snapshot::format_reading(i, *a, *b))
+                        .unwrap_or_else(|| "—".into())
+                } else {
+                    self.snap.reading(i)
+                };
+                b = b.child(col().flex_1().child(strong(name)).child(label(t, reading)));
                 if let Some(device) = self.snap.devices[i].first() {
                     b = b.child(
                         div()
@@ -448,6 +506,8 @@ impl Taskline {
         let t = self.theme;
         row()
             .id("search")
+            .tab_index(0)
+            .focus(|v| v.border_2().border_color(rgb(t.ink)))
             .h(px(29.))
             .map(|e| {
                 if wide {
@@ -467,8 +527,10 @@ impl Taskline {
                 t.border
             }))
             .cursor(CursorStyle::IBeam)
-            .on_click(cx.listener(|s, _, _, cx| {
+            .on_click(cx.listener(|s, _, w, cx| {
+                s.focus.focus(w);
                 s.searching = true;
+                s.selection = (s.query.len(), s.query.len());
                 cx.notify()
             }))
             .child(self.symbol("magnifyingglass", t.muted))
@@ -481,22 +543,37 @@ impl Taskline {
                     } else {
                         t.ink
                     }))
-                    .child(if self.query.is_empty() {
-                        if self.searching {
-                            "│".into()
-                        } else if wide {
-                            "Find an app or window title".into()
+                    .child(if self.searching {
+                        let mut text = self.query.clone();
+                        let selection = self.selected_text();
+                        if selection.is_empty() {
+                            text.insert(selection.start, '│');
+                            StyledText::new(text)
                         } else {
-                            "Search   ⌘F".into()
+                            StyledText::new(text).with_highlights([(
+                                selection,
+                                HighlightStyle {
+                                    background_color: Some(rgb(t.accent).into()),
+                                    color: Some(rgb(0xffffff).into()),
+                                    ..Default::default()
+                                },
+                            )])
                         }
+                    } else if self.query.is_empty() {
+                        StyledText::new(if wide {
+                            "Find an app or window title"
+                        } else {
+                            "Search   ⌘F"
+                        })
                     } else {
-                        self.query.clone()
+                        StyledText::new(self.query.clone())
                     }),
             )
             .when(!self.query.is_empty(), |d| {
                 d.child(button(t, cx, "clear", "×", false, |s, cx| {
                     cx.stop_propagation();
                     s.query.clear();
+                    s.selection = (0, 0);
                     s.searching = false;
                     s.rebuild()
                 }))
@@ -532,7 +609,9 @@ impl Taskline {
         {
             bar = bar.child(label(t, format!("Up {up}")));
         }
-        if matches!(self.page, 7 | 8) || (self.page == 0 && !t.classic()) {
+        if matches!(self.page, 7 | 8)
+            || (self.page == 0 && !t.classic() && self.timeline.cursor.is_none())
+        {
             bar = bar.child(self.search(cx, false));
         }
         if self.page <= 6 {
@@ -557,9 +636,13 @@ impl Taskline {
             }))
         }
         if self.page == 9 {
-            bar = bar.child(button(t, cx, "reset", "Reset settings", false, |s, _| {
-                s.confirm = Some(Confirm::Reset)
-            }))
+            bar = bar
+                .child(button(t, cx, "reset", "Reset settings", false, |s, _| {
+                    s.ask(Confirm::Reset)
+                }))
+                .child(button(t, cx, "done", "Done", false, |s, cx| {
+                    s.goto(s.previous, cx)
+                }))
         }
         bar
     }
@@ -575,6 +658,8 @@ impl Taskline {
         };
         row()
             .id(("field", i))
+            .tab_index(0)
+            .focus(|v| v.border_2().border_color(rgb(t.ink)))
             .w(px(width))
             .h_full()
             .flex_shrink_0()
@@ -584,7 +669,13 @@ impl Taskline {
             .text_color(rgb(if self.p.sort == i { t.accent } else { t.muted }))
             .cursor_pointer()
             .hover(|e| e.bg(rgb(t.hover)))
-            .on_mouse_down(MouseButton::Right, cx.listener(|s, _, _, cx| s.goto(9, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|s, _, _, cx| {
+                    s.chooser = Some(0);
+                    cx.notify()
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, _, _| {
@@ -597,7 +688,7 @@ impl Taskline {
                     s.p.desc = if s.p.sort == i {
                         !s.p.desc
                     } else {
-                        !matches!(i, NAME | 5 | 6 | 9)
+                        !matches!(i, NAME | 3 | 5..=9)
                     };
                     s.p.sort = i;
                     s.save();
@@ -735,6 +826,7 @@ impl Taskline {
                         d.text_color(rgb(t.accent))
                             .font_weight(FontWeight::SEMIBOLD)
                     })
+                    .when(a.idle(i), |d| d.opacity(0.45))
                     .child(a.text(i)),
             )
         }
@@ -845,16 +937,29 @@ impl Taskline {
             .child(filters)
             .child(headers)
             .when(self.rows.is_empty(), |d| {
+                let reading = self.snap.tasks.is_empty();
                 d.child(
-                    label(
-                        t,
-                        if self.snap.when.is_none() {
-                            "Reading processes…"
-                        } else {
-                            "No matching processes"
-                        },
-                    )
-                    .p_5(),
+                    row()
+                        .p_5()
+                        .gap_3()
+                        .child(label(
+                            t,
+                            if reading {
+                                "Reading processes…"
+                            } else {
+                                "No matching processes"
+                            },
+                        ))
+                        .when(!reading, |v| {
+                            v.child(button(
+                                t,
+                                cx,
+                                "clear-filters",
+                                "Clear filters",
+                                false,
+                                |s, _| s.clear_filters(),
+                            ))
+                        }),
                 )
             })
             .child(body)
@@ -941,7 +1046,14 @@ impl Taskline {
                     col()
                         .flex_1()
                         .overflow_hidden()
-                        .child(strong(a.name.clone()).truncate())
+                        .child(
+                            strong(if a.title.trim().is_empty() {
+                                a.name.clone()
+                            } else {
+                                format!("{}   ·   {}", a.name, a.title)
+                            })
+                            .truncate(),
+                        )
                         .child(label(t, info).truncate()),
                 )
                 .child(button(t, cx, "switch", "Show app", false, |s, cx| {
@@ -959,6 +1071,8 @@ impl Taskline {
                         button(t, cx, "force", "Force quit", false, |s, cx| s.choose(3, cx))
                             .text_color(rgb(t.red)),
                     )
+            } else if a.group == 0 {
+                foot = foot.child(label(t, "Read only"))
             }
         } else {
             foot = foot
@@ -967,6 +1081,23 @@ impl Taskline {
                 .child(label(t, "Type to search   ·   Right-click for actions"))
         }
         panel.child(foot)
+    }
+    fn contributors(&self, mut panel: Div, frame: &timeline::Frame) -> Div {
+        let t = self.theme;
+        if frame.top.is_empty() {
+            panel = panel.child(label(t, "No process sample at this time."))
+        }
+        for (id, name, cpu) in &frame.top {
+            panel = panel.child(
+                row()
+                    .gap_2()
+                    .child(strong(name.clone()).truncate())
+                    .child(label(t, format!("PID {}", id.0)))
+                    .child(grow())
+                    .child(percent(*cpu)),
+            )
+        }
+        panel
     }
     fn performance(&self, cx: &mut Cx) -> Div {
         let t = self.theme;
@@ -1016,18 +1147,7 @@ impl Taskline {
             view = view.child(choices)
         }
         if self.volumes {
-            for (name, value) in &self.snap.volumes {
-                view = view.child(
-                    row()
-                        .py_3()
-                        .border_b_1()
-                        .border_color(rgb(t.border))
-                        .child(strong(name.clone()))
-                        .child(grow())
-                        .child(label(t, value.clone())),
-                )
-            }
-            return view;
+            return view.children(self.snap.volumes.iter().map(|m| meter(t, m, t.metrics[i])));
         }
         let mut header = row()
             .gap_1()
@@ -1041,6 +1161,7 @@ impl Taskline {
                 name,
                 self.p.span == sec as u64,
                 move |s, _| {
+                    s.timeline.clear_cursor();
                     s.p.span = sec as u64;
                     s.save()
                 },
@@ -1051,6 +1172,15 @@ impl Taskline {
             .text_size(px(30.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(t.metrics[i]));
+        let selected = self
+            .timeline
+            .cursor
+            .and_then(|at| self.history.get(&d.key)?.iter().find(|v| v.0 == at));
+        let (primary, secondary) = match (self.timeline.cursor, selected) {
+            (_, Some((_, a, b))) => (*a, *b),
+            (Some(_), None) => (-1., -1.),
+            _ => (d.primary, d.secondary),
+        };
         if matches!(i, 4 | 5) {
             let names = if i == 4 {
                 ["Read", "Write"]
@@ -1059,26 +1189,262 @@ impl Taskline {
             };
             figure = figure
                 .child(label(t, names[0]))
-                .child(rate(d.primary))
+                .child(rate(primary))
                 .child(label(t, names[1]))
                 .child(
                     div()
                         .text_color(rgb(if i == 4 { t.metrics[1] } else { t.metrics[4] }))
-                        .child(rate(d.secondary)),
+                        .child(rate(secondary)),
                 );
         } else {
-            figure = figure.child(percent(d.primary))
+            figure = figure.child(if i == 6 {
+                charge(primary)
+            } else {
+                percent(primary)
+            })
         }
-        view = view
-            .child(header)
-            .child(figure)
-            .child(div().h(px(180.)).w_full().child(self.trace(d, i, true)))
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+        let layout = bounds.clone();
+        let nearest = move |s: &Self, x: Pixels| {
+            let b = bounds.get();
+            let ratio = f32::from(x - b.origin.x) / f32::from(b.size.width).max(1.);
+            let age = (1. - ratio.clamp(0., 1.)) * s.p.span as f32;
+            let end = s.snap.when?;
+            let distance = |at: Instant| (end.duration_since(at).as_secs_f32() - age).abs();
+            s.timeline
+                .frames
+                .iter()
+                .rev()
+                .take_while(|f| end.duration_since(f.at).as_secs_f32() <= s.p.span as f32)
+                .min_by(|a, b| distance(a.at).total_cmp(&distance(b.at)))
+                .filter(|f| distance(f.at) <= s.p.interval as f32 * 0.6 + 0.3)
+                .map(|f| f.at)
+        };
+        let hover = nearest.clone();
+        let graph = div()
+            .relative()
+            .id("history")
+            .h(px(180.))
+            .w_full()
+            .cursor_crosshair()
+            .child(self.trace(d, i, true))
             .child(
-                row()
-                    .justify_between()
-                    .child(label(t, format!("{} ago", duration(self.p.span as i64))))
-                    .child(label(t, if self.paused { "Paused" } else { "Now" })),
+                canvas(move |b, _, _| layout.set(b), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+            .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                if s.timeline.cursor.is_none() || e.pressed_button == Some(MouseButton::Left) {
+                    let at = hover(s, e.position.x);
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        if let Some(at) = at {
+                            s.inspect(at);
+                            cx.notify()
+                        }
+                    } else if s.timeline.hover != at {
+                        s.timeline.hover = at;
+                        cx.notify()
+                    }
+                }
+            }))
+            .on_hover(cx.listener(|s, over: &bool, _, cx| {
+                if !over {
+                    s.timeline.hover = None;
+                    cx.notify()
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                    if let Some(at) = nearest(s, e.position.x) {
+                        s.inspect(at);
+                        cx.notify()
+                    }
+                }),
             );
+        view = view.child(header).child(figure).child(graph).child(
+            row()
+                .justify_between()
+                .child(label(t, format!("{} ago", duration(self.p.span as i64))))
+                .child(label(t, if self.paused { "Pause point" } else { "Now" })),
+        );
+        if let Some(end) = self.snap.when
+            && let Some(samples) = self.history.get(&d.key)
+        {
+            let mut stats = Vec::new();
+            let mut scale = 1f64;
+            for second in [false, true] {
+                let mut sum = 0.;
+                let mut count = 0;
+                let mut min = f64::INFINITY;
+                let mut max = 0f64;
+                for &(_, a, b) in samples
+                    .iter()
+                    .rev()
+                    .take_while(|v| end.duration_since(v.0) <= Duration::from_secs(self.p.span))
+                {
+                    let v = if second { b } else { a };
+                    if v >= 0. {
+                        count += 1;
+                        sum += v;
+                        min = min.min(v);
+                        max = max.max(v)
+                    }
+                }
+                if count == 0 {
+                    continue;
+                }
+                scale = scale.max(max);
+                let format = if matches!(i, 4 | 5) { rate } else { percent };
+                let name = match (i, second) {
+                    (4, false) => "Read",
+                    (4, true) => "Write",
+                    (5, false) => "Down",
+                    (5, true) => "Up",
+                    _ => "",
+                };
+                let color = if second {
+                    if i == 4 { t.metrics[1] } else { t.metrics[4] }
+                } else {
+                    t.metrics[i]
+                };
+                stats.push(
+                    row()
+                        .gap_3()
+                        .child(strong(name).text_color(rgb(color)))
+                        .child(label(
+                            t,
+                            format!(
+                                "Min  {}      Avg  {}      Peak  {}",
+                                format(min),
+                                format(sum / count as f64),
+                                format(max)
+                            ),
+                        )),
+                );
+            }
+            if !stats.is_empty() {
+                let limit = if matches!(i, 4 | 5) {
+                    rate(scale * 1.1)
+                } else {
+                    "100%".to_string()
+                };
+                view = view.child(
+                    row()
+                        .child(col().children(stats))
+                        .child(grow())
+                        .child(label(t, format!("Scale  0 – {limit}"))),
+                );
+            }
+        }
+        let mut controls = row().gap_2().flex_wrap();
+        if i == 1 {
+            controls = controls.child(button(
+                t,
+                cx,
+                "watch",
+                if let Some(end) = self.timeline.until.filter(|_| self.timeline.watching()) {
+                    format!(
+                        "Stop recording · {}",
+                        duration(end.saturating_duration_since(Instant::now()).as_secs() as i64)
+                    )
+                } else {
+                    "Record 10 min".into()
+                },
+                self.timeline.watching(),
+                |s, cx| {
+                    if s.timeline.watching() {
+                        s.timeline.until = None
+                    } else {
+                        s.paused = false;
+                        s.timeline.clear_cursor();
+                        s.timeline.until = Some(Instant::now() + Duration::from_secs(600));
+                        s.p.span = 900;
+                    }
+                    s.update_meter();
+                    s.refresh(cx)
+                },
+            ));
+            if let Some(end) = self.snap.when
+                && let Some((peak, _, _)) = self
+                    .history
+                    .get(&d.key)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(at, v, _)| {
+                        *v >= 0. && end.duration_since(*at) <= Duration::from_secs(self.p.span)
+                    })
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .copied()
+            {
+                controls =
+                    controls.child(button(t, cx, "peak", "Inspect peak", false, move |s, _| {
+                        s.inspect(peak)
+                    }))
+            }
+        }
+        view = view.child(controls.child(label(
+            t,
+            if self.timeline.cursor.is_some() {
+                "← → Step   ·   Space to resume"
+            } else {
+                if self.timeline.watching() {
+                    "Recording while hidden · Inspecting ends recording"
+                } else {
+                    "Click a point to pause and inspect"
+                }
+            },
+        )));
+        if let Some(at) = self.timeline.cursor.or(self.timeline.hover)
+            && let Some(frame) = self.timeline.frames.iter().rev().find(|f| f.at == at)
+        {
+            let value = self
+                .history
+                .get(&d.key)
+                .and_then(|v| v.iter().rev().find(|v| v.0 == at))
+                .map(|(_, a, b)| {
+                    if matches!(i, 4 | 5) {
+                        format!("{}  /  {}", rate(*a), rate(*b))
+                    } else {
+                        percent(*a)
+                    }
+                })
+                .unwrap_or_else(|| "No sample".into());
+            let mut panel = col()
+                .gap_1()
+                .p_3()
+                .rounded(t.radius(10.))
+                .bg(rgb(t.soft))
+                .child(
+                    row()
+                        .gap_3()
+                        .child(strong(frame.clock.clone()))
+                        .child(strong(value))
+                        .child(grow())
+                        .child(label(
+                            t,
+                            if i == 1 {
+                                "Top processes by CPU"
+                            } else {
+                                PAGES[i]
+                            },
+                        )),
+                );
+            if i == 1 {
+                panel = self.contributors(panel, frame)
+            }
+            view = view.child(panel);
+            if self.timeline.cursor.is_some() {
+                return view;
+            }
+        }
+        if i == 3 && d.primary < 0. {
+            view = view.child(label(
+                t,
+                "No GPU utilization counter is available from the driver.",
+            ));
+        }
+        view = view.children(d.meters.iter().map(|m| meter(t, m, t.metrics[i])));
         for pair in d.details.chunks(2) {
             let mut line = row().gap_5();
             for (name, value) in pair {
@@ -1180,6 +1546,8 @@ impl Taskline {
             choices = choices.child(
                 col()
                     .id(choice.name())
+                    .tab_index(0)
+                    .focus(|v| v.border_2().border_color(rgb(t.ink)))
                     .flex_1()
                     .gap_1()
                     .items_center()
@@ -1248,13 +1616,7 @@ impl Taskline {
             }
         });
         let defaults = button(t, cx, "defaults", "Reset columns", false, |s, _| {
-            let p = Prefs::default();
-            s.p.cols = p.cols;
-            s.p.widths = p.widths;
-            s.p.sort = 0;
-            s.p.desc = true;
-            s.offset = 0.;
-            s.save()
+            s.reset_columns()
         });
         let hint =
             "Command lines may contain secrets. GPU and network columns collect extra counters.";
@@ -1265,6 +1627,36 @@ impl Taskline {
             .when(t.classic(), |v| v.pt_3())
             .child(self.appearance_picker(cx))
             .child(general)
+            .child(
+                row()
+                    .gap_1()
+                    .child(strong("Menu bar"))
+                    .child(grow())
+                    .children(
+                        ["Icon", "CPU", "Memory"]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(j, name)| {
+                                button(
+                                    t,
+                                    cx,
+                                    ("meter", j),
+                                    name,
+                                    self.p.meter == j,
+                                    move |s, cx| {
+                                        s.p.meter = j;
+                                        s.save();
+                                        s.refresh(cx)
+                                    },
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    ),
+            )
+            .child(label(
+                t,
+                "Live readings keep hardware sampling active while Taskline is hidden.",
+            ))
             .child(
                 row()
                     .justify_between()
@@ -1303,19 +1695,7 @@ impl Taskline {
                         ("show", i),
                         if pos.is_some() { "✓" } else { "＋" },
                         pos.is_some(),
-                        move |s, _| {
-                            if let Some(j) = pos {
-                                s.p.cols.remove(j);
-                                if s.p.sort == i {
-                                    s.p.sort = NAME;
-                                    s.p.desc = false
-                                }
-                            } else {
-                                s.p.cols.push(i)
-                            }
-                            s.offset = 0.;
-                            s.save()
-                        },
+                        move |s, _| s.toggle_column(i),
                     )
                     .w(px(34.)),
                 )
@@ -1353,7 +1733,11 @@ impl Taskline {
         }
         view.child(label(
             t,
-            "Taskline for Mac   ·   Based on omarchy-taskline by Foxems   ·   MIT",
+            concat!(
+                "Taskline for Mac ",
+                env!("CARGO_PKG_VERSION"),
+                "   ·   Based on omarchy-taskline by Foxems   ·   MIT"
+            ),
         ))
     }
     fn management(&self, cx: &mut Cx) -> Div {
@@ -1440,7 +1824,7 @@ impl Taskline {
                     for action in a.actions(startup) {
                         let item = a.clone();
                         line = line.child(button(t, cx, (action, i), action, false, move |s, _| {
-                            s.confirm = Some(Confirm::Change(item.clone(), action))
+                            s.ask(Confirm::Change(item.clone(), action))
                         }))
                     }
                     line
@@ -1455,14 +1839,31 @@ impl Taskline {
             .child(top)
             .child(label(t, note))
             .when(count == 0, |v| {
-                v.child(label(
-                    t,
-                    if self.loading {
-                        "Reading launchd…"
-                    } else {
-                        "No matching items"
-                    },
-                ))
+                let filtered = self.filtered || !q.is_empty();
+                v.child(
+                    row()
+                        .gap_3()
+                        .child(label(
+                            t,
+                            if self.loading {
+                                "Reading launchd…"
+                            } else if !startup && self.filtered && q.is_empty() {
+                                "No failed services"
+                            } else {
+                                "No matching items"
+                            },
+                        ))
+                        .when(!self.loading && filtered, |v| {
+                            v.child(button(
+                                t,
+                                cx,
+                                "clear-filters",
+                                "Clear filters",
+                                false,
+                                |s, _| s.clear_filters(),
+                            ))
+                        }),
+                )
             })
             .child(
                 uniform_list("services", count, render)
@@ -1516,14 +1917,37 @@ impl Taskline {
                     row()
                         .gap_2()
                         .justify_end()
-                        .child(button(t, cx, "cancel", "Cancel", false, |s, _| {
-                            s.confirm = None
-                        }))
+                        .child(
+                            button(t, cx, "cancel", "Cancel", false, |s, _| s.confirm = None)
+                                .border_2()
+                                .border_color(rgb(if self.accept { t.surface } else { t.ink })),
+                        )
                         .child(
                             button(t, cx, "confirm", action, true, |s, cx| s.confirm(cx))
-                                .bg(rgb(t.red)),
+                                .bg(rgb(t.red))
+                                .border_2()
+                                .border_color(rgb(if self.accept { t.ink } else { t.surface })),
                         ),
                 );
+        } else if let Some(current) = self.chooser {
+            panel = panel.child(strong("Process columns"));
+            for pair in (0..=NAME).collect::<Vec<_>>().chunks(2) {
+                panel =
+                    panel.child(row().gap_2().children(pair.iter().map(|&i| {
+                        let shown = self.p.cols.contains(&i);
+                        let name = if i == NAME {
+                            "Reset columns".into()
+                        } else {
+                            format!("{}  {}", if shown { "✓" } else { "＋" }, FIELDS[i])
+                        };
+                        button(t, cx, ("choose", i), name, false, move |s, _| {
+                            s.choose_column(i)
+                        })
+                        .flex_1()
+                        .border_2()
+                        .border_color(rgb(if i == current { t.accent } else { t.surface }))
+                    })));
+            }
         } else if let Some(a) = self.current() {
             panel = panel.child(strong(format!("{}   ·   {}", a.name, a.id.0)));
             for i in self.action_ids() {
@@ -1538,6 +1962,7 @@ impl Taskline {
                     1 => "Copy PID",
                     2 => "End task…",
                     3 => "Force quit…",
+                    5 => "Columns…",
                     _ => "Show app",
                 };
                 panel = panel.child(button(
@@ -1561,6 +1986,7 @@ impl Taskline {
                 MouseButton::Left,
                 cx.listener(|s, _, _, cx| {
                     s.menu = None;
+                    s.chooser = None;
                     s.confirm = None;
                     cx.notify()
                 }),
@@ -1574,6 +2000,13 @@ impl Taskline {
 }
 impl Render for Taskline {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        if self.confirm.is_some()
+            || self.chooser.is_some()
+            || self.menu.is_some()
+            || w.focused(cx).is_none()
+        {
+            self.focus.focus(w)
+        }
         let t = self.theme;
         let max = (self.p.cols.iter().map(|i| self.p.widths[*i]).sum::<u32>() as f32
             - self.table_width(w))
@@ -1599,6 +2032,24 @@ impl Render for Taskline {
             )
         }
         content = match self.page {
+            0 if self.timeline.cursor.is_some() => {
+                let frame = self
+                    .timeline
+                    .frames
+                    .iter()
+                    .find(|f| Some(f.at) == self.timeline.cursor);
+                let mut panel = col().px_5().gap_3();
+                if let Some(frame) = frame {
+                    panel = self.contributors(
+                        panel.child(strong(format!(
+                            "{}   ·   Top processes by CPU",
+                            frame.clock
+                        ))),
+                        frame,
+                    )
+                }
+                content.child(panel.child(label(t,"Read-only sample   ·   ← → Step through history   ·   Resume for all processes")))
+            }
             0 => content.child(self.processes(w, cx)),
             7 | 8 => content.child(self.management(cx)),
             _ => content.child(
@@ -1624,6 +2075,7 @@ impl Render for Taskline {
             .text_color(rgb(t.ink))
             .text_size(px(if t.classic() { 12. } else { 13. }))
             .line_height(px(18.))
+            .tab_group()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::drag_move))
@@ -1637,8 +2089,9 @@ impl Render for Taskline {
             )
             .child(self.nav(cx))
             .child(content)
-            .when(self.confirm.is_some() || self.menu.is_some(), |e| {
-                e.child(self.overlay(cx))
-            })
+            .when(
+                self.confirm.is_some() || self.chooser.is_some() || self.menu.is_some(),
+                |e| e.child(self.overlay(cx)),
+            )
     }
 }

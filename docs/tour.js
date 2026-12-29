@@ -24,7 +24,7 @@ async function select(next, pointer = false) {
   slide.width = 2140;
   slide.height = 1380;
   slide.alt = 'Taskline showing ' + pages[index] + ' with sample data';
-  slide.src = 'view-' + index + '.png?v=2';
+  slide.src = 'view-' + index + '.png?v=3';
   try {
     await slide.decode();
   } catch {
